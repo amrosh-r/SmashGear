@@ -1,0 +1,23 @@
+info:
+  name: Registration otp
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: http://127.0.0.1:5000/api/auth/verify-registration-otp
+  body:
+    type: json
+    data: |-
+      {
+        "email": "amrosh3@smashgear.com",
+        "otp": "468122"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *, .dark-theme, .dark-theme *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Inter", sans-serif;
+  --font-body: "Inter", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+
+  --color-obsidian: #0B0F13;
+  --color-surface: #101418;
+  --color-surface-low: #181C20;
+  --color-surface-card: #14191F;
+  --color-surface-container: #1C2024;
+  --color-surface-high: #262A2F;
+  --color-surface-highest: #31353A;
+  --color-card-border: #242C37;
+  --color-lime: #95E116;
+  --color-lime-bright: #B0FE3B;
+  --color-lime-hover: #86CE13;
+  --color-on-lime: #112000;
+  --color-muted-gray: #8B949E;
+}
+
+@layer base {
+  body {
+    margin: 0;
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code {
+    font-family: var(--font-mono);
+  }
+}

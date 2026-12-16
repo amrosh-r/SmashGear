@@ -1,0 +1,16 @@
+info:
+  name: Create Product#2
+  type: http
+  seq: 19
+
+http:
+  method: POST
+  url: Create Product
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -1,0 +1,25 @@
+info:
+  name: Register
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: http://127.0.0.1:5000/api/auth/register
+  body:
+    type: json
+    data: |-
+      {
+        "full_name": "Amrosh",
+        "email": "amrosh3@smashgear.com",
+        "password": "Password123",
+        "phone": "9876543210"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

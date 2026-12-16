@@ -1,0 +1,11 @@
+.otp-grid {
+  user-select: none;
+}
+
+.otp-box {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.otp-box:focus {
+  transform: translateY(-1px);
+}

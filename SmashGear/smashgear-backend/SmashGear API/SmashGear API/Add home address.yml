@@ -1,0 +1,32 @@
+info:
+  name: Add home address
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: http://127.0.0.1:5000/api/addresses
+  body:
+    type: json
+    data: |-
+      {
+        "label": "HOME",
+        "full_name": "Amrosh",
+        "phone": "9876543210",
+        "address_line1": "14 Temple Road",
+        "address_line2": "Near Bus Stand",
+        "landmark": "Opposite Civic Hall",
+        "city": "Kochi",
+        "state": "Kerala",
+        "pincode": "682018"
+      }
+  auth:
+    type: bearer
+    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjZiMDdkZjRjZGQ0NzkzNzA1ZTRmNTQxYyIsInJvbGUiOiJDVVNUT01FUiIsImlhdCI6MTc5NTY4NTY3MiwiZXhwIjoxNzk2MjkwNDcyfQ.Ekd3SkC5oZPlrarX6yeExymxjUxqT6SyRuCauP-iSf0
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

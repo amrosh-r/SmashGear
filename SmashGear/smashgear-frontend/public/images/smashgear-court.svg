@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200" viewBox="0 0 900 1200">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="22%" r="55%">
+      <stop offset="0%" stop-color="#95E116" stop-opacity="0.35"/>
+      <stop offset="55%" stop-color="#14191F" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#0B0F13" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="court" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#101418"/>
+      <stop offset="100%" stop-color="#0B0F13"/>
+    </linearGradient>
+  </defs>
+  <rect width="900" height="1200" fill="url(#court)"/>
+  <ellipse cx="450" cy="260" rx="340" ry="210" fill="url(#glow)"/>
+  <!-- Overhead spotlight bars -->
+  <g stroke="#95E116" stroke-opacity="0.55" stroke-width="3" fill="#181C20">
+    <rect x="330" y="150" width="240" height="70" rx="12"/>
+    <line x1="390" y1="150" x2="390" y2="220"/>
+    <line x1="450" y1="150" x2="450" y2="220"/>
+    <line x1="510" y1="150" x2="510" y2="220"/>
+  </g>
+  <!-- Court lines -->
+  <g stroke="#242C37" stroke-width="2" fill="none">
+    <polygon points="120,980 780,980 650,620 250,620"/>
+    <line x1="185" y1="800" x2="715" y2="800"/>
+    <line x1="450" y1="620" x2="450" y2="980"/>
+  </g>
+  <!-- Net -->
+  <line x1="190" y1="620" x2="710" y2="620" stroke="#E0E3E8" stroke-width="4" stroke-opacity="0.7"/>
+  <!-- Minimalist Racket -->
+  <g transform="translate(450, 790)" stroke="#B0FE3B" stroke-width="4" fill="none">
+    <ellipse cx="0" cy="-45" rx="48" ry="62"/>
+    <line x1="0" y1="17" x2="0" y2="125" stroke="#E0E3E8" stroke-width="6"/>
+  </g>
+</svg>

@@ -1,0 +1,18 @@
+info:
+  name: Update Product
+  type: http
+  seq: 21
+
+http:
+  method: PATCH
+  url: http://127.0.0.1:5000/api/products/
+  auth:
+    type: bearer
+    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjZiMDdkZjRjZGQ0NzkzNzA1ZTRmNTQxYyIsInJvbGUiOiJBRE1JTiIsImlhdCI6MTc5NTcwMzY4MywiZXhwIjoxNzk2MzA4NDgzfQ.y-qZh8IIX3Yfg1oleyGh0Z1SxXINonb2G3RCh798rYM
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
