@@ -12,6 +12,7 @@ const orderItemSchema = new mongoose.Schema(
     image: { type: String, default: "" },
     unit_price: { type: Number, required: true, min: 0 },
     quantity: { type: Number, required: true, min: 1 },
+    shoe_size: { type: String, trim: true, default: null },
     string_tension_lbs: { type: Number, default: null },
     line_total: { type: Number, required: true, min: 0 },
   },

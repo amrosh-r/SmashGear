@@ -14,11 +14,35 @@ const isProductPurchasable = (product) =>
       product.is_active !== false
   );
 
+const isShoeProductDoc = (product) => {
+  if (!product) return false;
+  const prodName = String(product.name || "").toLowerCase();
+  const brandName = String(product.brand || "").toLowerCase();
+  const hasShoeSizes =
+    Array.isArray(product.shoe_sizes) && product.shoe_sizes.length > 0;
+  const hasSizeLabel = Boolean(product.specs?.size_label);
+
+  return (
+    Boolean(product.is_shoe) ||
+    hasShoeSizes ||
+    hasSizeLabel ||
+    prodName.includes("shoe") ||
+    prodName.includes("footwear") ||
+    brandName.includes("shoe")
+  );
+};
+
+const normalizeShoeSize = (val) => {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
 const buildCartResponse = async (userId) => {
   let cart = await Cart.findOne({ user_id: userId }).populate({
     path: "items.product_id",
     select:
-      "name slug brand price discount_price stock images specs is_active is_published is_deleted",
+      "name slug brand price discount_price stock images specs is_shoe shoe_sizes is_active is_published is_deleted",
   });
 
   if (!cart) {
@@ -44,7 +68,15 @@ const buildCartResponse = async (userId) => {
     const available = isProductPurchasable(product);
     const stock = available ? Math.max(0, Number(product?.stock || 0)) : 0;
     const maxAllowed = Math.min(MAX_QTY_PER_ITEM, stock);
-    const inStock = available && stock >= item.quantity && item.quantity <= MAX_QTY_PER_ITEM;
+    const requiresShoeSize = available && isShoeProductDoc(product);
+    const itemShoeSize = normalizeShoeSize(item.shoe_size);
+    const missingSize = requiresShoeSize && !itemShoeSize;
+
+    const inStock =
+      available &&
+      !missingSize &&
+      stock >= item.quantity &&
+      item.quantity <= MAX_QTY_PER_ITEM;
 
     if (!available || !inStock || item.quantity < 1) {
       hasInvalidItems = true;
@@ -71,6 +103,8 @@ const buildCartResponse = async (userId) => {
     let statusMessage = "";
     if (!available) {
       statusMessage = "Product is currently unavailable or removed.";
+    } else if (missingSize) {
+      statusMessage = "Shoe size selection is required for this item.";
     } else if (stock < 1) {
       statusMessage = "Out of stock.";
     } else if (item.quantity > stock) {
@@ -93,11 +127,16 @@ const buildCartResponse = async (userId) => {
             stock,
             image: product.images?.[0] || "",
             specs: product.specs,
+            is_shoe: requiresShoeSize,
+            shoe_sizes: Array.isArray(product.shoe_sizes)
+              ? product.shoe_sizes
+              : [],
             is_available: available,
           }
         : null,
       quantity: item.quantity,
       max_allowed_qty: maxAllowed,
+      shoe_size: itemShoeSize,
       string_tension_lbs: item.string_tension_lbs,
       line_total: lineTotal,
       in_stock: inStock,
@@ -134,7 +173,12 @@ export const getCart = async (req, res, next) => {
 // POST /api/cart/items
 export const addToCart = async (req, res, next) => {
   try {
-    const { product_id, quantity = 1, string_tension_lbs = null } = req.body;
+    const {
+      product_id,
+      quantity = 1,
+      shoe_size = null,
+      string_tension_lbs = null,
+    } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(product_id)) {
       throw new AppError("Invalid product ID.", 400);
@@ -160,8 +204,24 @@ export const addToCart = async (req, res, next) => {
       throw new AppError("This product is currently out of stock.", 400);
     }
 
-    if (string_tension_lbs && product.specs?.max_tension_lbs) {
-      if (Number(string_tension_lbs) > Number(product.specs.max_tension_lbs)) {
+    const requiresShoeSize = isShoeProductDoc(product);
+    const cleanShoeSize = normalizeShoeSize(shoe_size);
+    if (requiresShoeSize && !cleanShoeSize) {
+      throw new AppError(
+        "Please select a shoe size before adding to cart.",
+        400
+      );
+    }
+
+    const cleanTension =
+      string_tension_lbs !== null &&
+      string_tension_lbs !== undefined &&
+      string_tension_lbs !== ""
+        ? Number(string_tension_lbs)
+        : null;
+
+    if (cleanTension !== null && product.specs?.max_tension_lbs) {
+      if (cleanTension > Number(product.specs.max_tension_lbs)) {
         throw new AppError(
           `Requested tension exceeds this racket's max tension (${product.specs.max_tension_lbs} lbs).`,
           400
@@ -177,7 +237,8 @@ export const addToCart = async (req, res, next) => {
     const existingIndex = cart.items.findIndex(
       (item) =>
         item.product_id.toString() === product_id &&
-        (item.string_tension_lbs || null) === (string_tension_lbs || null)
+        (normalizeShoeSize(item.shoe_size) || null) === cleanShoeSize &&
+        (item.string_tension_lbs ?? null) === cleanTension
     );
 
     if (existingIndex > -1) {
@@ -205,13 +266,13 @@ export const addToCart = async (req, res, next) => {
       cart.items.push({
         product_id,
         quantity: qtyToAdd,
-        string_tension_lbs: string_tension_lbs ? Number(string_tension_lbs) : null,
+        shoe_size: cleanShoeSize,
+        string_tension_lbs: cleanTension,
       });
     }
 
     await cart.save();
 
-    // Remove product from wishlist once added to cart
     await Wishlist.updateOne(
       { user_id: req.user._id },
       { $pull: { products: product_id } }
@@ -233,7 +294,7 @@ export const addToCart = async (req, res, next) => {
 export const updateCartItem = async (req, res, next) => {
   try {
     const { itemId } = req.params;
-    const { quantity, string_tension_lbs } = req.body;
+    const { quantity, shoe_size, string_tension_lbs } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(itemId)) {
       throw new AppError("Invalid cart item ID.", 400);
@@ -278,9 +339,18 @@ export const updateCartItem = async (req, res, next) => {
       }
     }
 
+    if (shoe_size !== undefined && item.parent()) {
+      const cleanShoeSize = normalizeShoeSize(shoe_size);
+      if (isShoeProductDoc(product) && !cleanShoeSize) {
+        throw new AppError("Shoe size cannot be empty for this product.", 400);
+      }
+      item.shoe_size = cleanShoeSize;
+    }
+
     if (string_tension_lbs !== undefined && item.parent()) {
       if (
         string_tension_lbs !== null &&
+        string_tension_lbs !== "" &&
         product.specs?.max_tension_lbs &&
         Number(string_tension_lbs) > Number(product.specs.max_tension_lbs)
       ) {
@@ -290,7 +360,9 @@ export const updateCartItem = async (req, res, next) => {
         );
       }
       item.string_tension_lbs =
-        string_tension_lbs === null ? null : Number(string_tension_lbs);
+        string_tension_lbs === null || string_tension_lbs === ""
+          ? null
+          : Number(string_tension_lbs);
     }
 
     await cart.save();

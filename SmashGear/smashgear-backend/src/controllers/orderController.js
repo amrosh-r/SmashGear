@@ -45,6 +45,30 @@ const isProductPurchasable = (product) =>
       product.is_deleted !== true
   );
 
+const isShoeProductDoc = (product) => {
+  if (!product) return false;
+  const prodName = String(product.name || "").toLowerCase();
+  const brandName = String(product.brand || "").toLowerCase();
+  const hasShoeSizes =
+    Array.isArray(product.shoe_sizes) && product.shoe_sizes.length > 0;
+  const hasSizeLabel = Boolean(product.specs?.size_label);
+
+  return (
+    Boolean(product.is_shoe) ||
+    hasShoeSizes ||
+    hasSizeLabel ||
+    prodName.includes("shoe") ||
+    prodName.includes("footwear") ||
+    brandName.includes("shoe")
+  );
+};
+
+const normalizeShoeSize = (val) => {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
 const appendHistory = (order, status, note, userId = null) => {
   if (!Array.isArray(order.status_history)) {
     order.status_history = [];
@@ -235,6 +259,14 @@ export const placeOrder = async (req, res, next) => {
         );
       }
 
+      const itemShoeSize = normalizeShoeSize(item.shoe_size);
+      if (isShoeProductDoc(product) && !itemShoeSize) {
+        throw new AppError(
+          `Please select a shoe size for "${product.name}" before checking out.`,
+          400
+        );
+      }
+
       if (item.quantity < 1 || item.quantity > MAX_QTY_PER_ITEM) {
         throw new AppError(
           `Invalid quantity for "${product.name}". Maximum ${MAX_QTY_PER_ITEM} allowed per item.`,
@@ -267,6 +299,7 @@ export const placeOrder = async (req, res, next) => {
         image: product.images?.[0] || "",
         unit_price: unitPrice,
         quantity: item.quantity,
+        shoe_size: itemShoeSize,
         string_tension_lbs: item.string_tension_lbs || null,
         line_total: lineTotal,
       });
