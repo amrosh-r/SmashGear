@@ -117,6 +117,7 @@ const orderSchema = new mongoose.Schema(
         "SHIPPED",
         "OUT_FOR_DELIVERY",
         "DELIVERED",
+        "RETURNED",
         "CANCELLED",
       ],
       default: "PLACED",

@@ -18,16 +18,18 @@ const ALLOWED_ORDER_STATUSES = [
   "SHIPPED",
   "OUT_FOR_DELIVERY",
   "DELIVERED",
+  "RETURNED",
   "CANCELLED",
 ];
 
-// Permitted forward/cancellation transitions
+// Permitted forward/cancellation/return transitions
 const ALLOWED_TRANSITIONS = {
   PLACED: ["CONFIRMED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
   CONFIRMED: ["SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
   SHIPPED: ["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
   OUT_FOR_DELIVERY: ["DELIVERED", "CANCELLED"],
-  DELIVERED: [],
+  DELIVERED: ["RETURNED"],
+  RETURNED: [],
   CANCELLED: [],
 };
 
@@ -683,8 +685,11 @@ export const updateOrderStatus = async (req, res, next) => {
       throw new AppError("Order not found.", 404);
     }
 
-    if (order.order_status === "CANCELLED") {
-      throw new AppError("Cancelled orders cannot be updated.", 400);
+    if (["CANCELLED", "RETURNED"].includes(order.order_status)) {
+      throw new AppError(
+        `${order.order_status} orders cannot be updated.`,
+        400
+      );
     }
 
     if (order_status) {
@@ -707,6 +712,23 @@ export const updateOrderStatus = async (req, res, next) => {
           if (order.payment_status === "PAID") {
             order.payment_status = "REFUND_PENDING";
           }
+        }
+
+        if (nextStatus === "RETURNED") {
+          order.return_request = {
+            ...(order.return_request || {}),
+            status: "COMPLETED",
+            reason:
+              order.return_request?.reason ||
+              String(note).trim() ||
+              "Returned item received by store.",
+            requested_at: order.return_request?.requested_at || new Date(),
+            resolved_at: new Date(),
+          };
+          if (order.payment_status === "PAID") {
+            order.payment_status = "REFUND_PENDING";
+          }
+          await restoreStockOnce(order);
         }
 
         order.order_status = nextStatus;
@@ -758,8 +780,11 @@ export const reviewReturnRequest = async (req, res, next) => {
       throw new AppError("Invalid order ID.", 400);
     }
 
-    if (!["APPROVE", "REJECT"].includes(action)) {
-      throw new AppError("Action must be APPROVE or REJECT.", 400);
+    if (!["APPROVE", "REJECT", "COMPLETE"].includes(action)) {
+      throw new AppError(
+        "Action must be APPROVE, REJECT, or COMPLETE.",
+        400
+      );
     }
 
     const order = await Order.findById(id);
@@ -767,30 +792,51 @@ export const reviewReturnRequest = async (req, res, next) => {
       throw new AppError("Order not found.", 404);
     }
 
-    if (order.return_request?.status !== "REQUESTED") {
-      throw new AppError("No pending return request for this order.", 400);
-    }
-
-    order.return_request.resolved_at = new Date();
+    const currentReturnStatus = order.return_request?.status || "NONE";
 
     if (action === "APPROVE") {
+      if (currentReturnStatus !== "REQUESTED") {
+        throw new AppError("No pending return request to approve.", 400);
+      }
+      order.return_request.status = "APPROVED";
+      order.return_request.resolved_at = new Date();
+      // സ്റ്റോക്ക് ഇപ്പോൾ കൂട്ടുന്നില്ല—സാധനം കയ്യിൽ കിട്ടിയാൽ COMPLETE/RETURNED ആക്കുമ്പോൾ കൂട്ടും
+      appendHistory(
+        order,
+        "RETURN_APPROVED",
+        "Return request approved. Awaiting returned item receipt.",
+        req.user._id
+      );
+    } else if (action === "REJECT") {
+      if (currentReturnStatus !== "REQUESTED") {
+        throw new AppError("No pending return request to reject.", 400);
+      }
+      order.return_request.status = "REJECTED";
+      order.return_request.resolved_at = new Date();
+      appendHistory(
+        order,
+        "RETURN_REJECTED",
+        "Return request rejected.",
+        req.user._id
+      );
+    } else if (action === "COMPLETE") {
+      if (!["APPROVED", "REQUESTED"].includes(currentReturnStatus)) {
+        throw new AppError(
+          "Return must be approved before marking as returned.",
+          400
+        );
+      }
       order.return_request.status = "COMPLETED";
+      order.return_request.resolved_at = new Date();
+      order.order_status = "RETURNED";
       if (order.payment_status === "PAID") {
         order.payment_status = "REFUND_PENDING";
       }
       await restoreStockOnce(order);
       appendHistory(
         order,
-        "RETURN_APPROVED",
-        "Return approved and stock restored.",
-        req.user._id
-      );
-    } else {
-      order.return_request.status = "REJECTED";
-      appendHistory(
-        order,
-        "RETURN_REJECTED",
-        "Return request rejected.",
+        "RETURNED",
+        "Returned item received, marked as RETURNED, and stock restored.",
         req.user._id
       );
     }
@@ -799,7 +845,7 @@ export const reviewReturnRequest = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: `Return request ${order.return_request.status.toLowerCase()}.`,
+      message: `Return ${order.return_request.status.toLowerCase()}.`,
       order,
     });
   } catch (err) {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
+import OrderReturnBox from "../components/OrderReturnBox";
 
 const formatRupees = (val = 0) =>
   `₹${Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
@@ -174,6 +175,8 @@ const Orders = () => {
                         className={`px-3 py-1 rounded-full border font-mono text-xs font-bold ${
                           status === "CANCELLED"
                             ? "bg-red-950/60 border-red-500/40 text-red-200"
+                            : status === "RETURNED"
+                            ? "bg-amber-950/60 border-amber-500/40 text-amber-200"
                             : status === "DELIVERED"
                             ? "bg-lime/15 border-lime text-lime-bright"
                             : "bg-surface-high border-card-border text-lime-bright"
@@ -221,6 +224,11 @@ const Orders = () => {
                               <span className="font-mono text-neutral-400">
                                 × {qty}
                               </span>
+                              {item.shoe_size && (
+                                <span className="ml-2 font-mono text-[11px] text-lime-bright">
+                                  (Size: {item.shoe_size})
+                                </span>
+                              )}
                               {item.string_tension_lbs && (
                                 <span className="ml-2 font-mono text-[11px] text-lime-bright">
                                   ({item.string_tension_lbs} lbs)
@@ -235,6 +243,9 @@ const Orders = () => {
                       })}
                     </div>
                   )}
+
+                  {/* Return Request / Status Box */}
+                  <OrderReturnBox order={order} onUpdated={loadMyOrders} />
 
                   {canCancel && (
                     <div className="flex justify-end pt-1">

@@ -79,6 +79,7 @@ router.patch(
         "SHIPPED",
         "OUT_FOR_DELIVERY",
         "DELIVERED",
+        "RETURNED",
         "CANCELLED",
       ])
       .withMessage("Invalid order status"),
@@ -98,8 +99,8 @@ router.patch(
     body("action")
       .trim()
       .toUpperCase()
-      .isIn(["APPROVE", "REJECT"])
-      .withMessage("Action must be APPROVE or REJECT"),
+      .isIn(["APPROVE", "REJECT", "COMPLETE"])
+      .withMessage("Action must be APPROVE, REJECT, or COMPLETE"),
   ],
   validate,
   reviewReturnRequest

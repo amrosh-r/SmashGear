@@ -57,11 +57,18 @@ const downloadOrderInvoice = (order) => {
       const qty = Number(it.quantity || 1);
       const unit = Number(it.unit_price || 0);
       const line = Number(it.line_total ?? unit * qty);
+      const extraMeta = [
+        it.shoe_size ? `Size: ${it.shoe_size}` : "",
+        it.string_tension_lbs ? `${it.string_tension_lbs} lbs` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
       return `
         <tr>
           <td>${idx + 1}</td>
           <td>${it.name || "Court Gear"}${
-        it.string_tension_lbs ? ` (${it.string_tension_lbs} lbs)` : ""
+        extraMeta ? ` (${extraMeta})` : ""
       }</td>
           <td style="text-align:center;">${qty}</td>
           <td style="text-align:right;">₹${unit.toFixed(2)}</td>
@@ -398,6 +405,8 @@ const Checkout = () => {
                 >
                   <span>
                     {it.name} × {it.quantity}
+                    {it.shoe_size ? ` (Size: ${it.shoe_size})` : ""}
+                    {it.string_tension_lbs ? ` (${it.string_tension_lbs} lbs)` : ""}
                   </span>
                   <span className="font-mono">
                     {formatRupees(
