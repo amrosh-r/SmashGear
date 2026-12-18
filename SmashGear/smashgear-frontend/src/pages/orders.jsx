@@ -6,6 +6,20 @@ import OrderReturnBox from "../components/OrderReturnBox";
 const formatRupees = (val = 0) =>
   `₹${Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
+const parseBlobErrorMessage = async (error, fallback) => {
+  const data = error?.response?.data;
+  if (data instanceof Blob) {
+    try {
+      const text = await data.text();
+      const parsed = JSON.parse(text);
+      return parsed?.message || text || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return data?.message || error?.message || fallback;
+};
+
 const resolveOrderTotal = (order) => {
   if (typeof order?.pricing?.total_amount === "number") {
     return order.pricing.total_amount;
@@ -32,18 +46,169 @@ const resolveOrderTotal = (order) => {
   return 0;
 };
 
+const STATUS_FILTERS = [
+  { key: "", label: "All" },
+  { key: "PLACED", label: "Placed" },
+  { key: "CONFIRMED", label: "Confirmed" },
+  { key: "SHIPPED", label: "Shipped" },
+  { key: "OUT_FOR_DELIVERY", label: "Out for Delivery" },
+  { key: "DELIVERED", label: "Delivered" },
+  { key: "RETURNED", label: "Returned" },
+  { key: "CANCELLED", label: "Cancelled" },
+];
+
+const TRACKING_STEPS = [
+  { key: "PLACED", label: "Placed" },
+  { key: "CONFIRMED", label: "Confirmed" },
+  { key: "SHIPPED", label: "Shipped" },
+  { key: "OUT_FOR_DELIVERY", label: "Out for Delivery" },
+  { key: "DELIVERED", label: "Delivered" },
+];
+
+const OrderTimeline = ({ order }) => {
+  const status = String(
+    order?.order_status || order?.status || "PLACED"
+  ).toUpperCase();
+
+  const history = Array.isArray(order?.status_history)
+    ? order.status_history
+    : [];
+
+  const getStepDate = (stepKey) => {
+    const match = history.find(
+      (h) => String(h.status || "").toUpperCase() === stepKey
+    );
+    if (!match?.changed_at) return "";
+    return new Date(match.changed_at).toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+    });
+  };
+
+  if (status === "CANCELLED") {
+    return (
+      <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2.5 text-red-200 font-semibold">
+          <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
+          <span>Order Cancelled</span>
+          {order.cancelled_reason && (
+            <span className="text-red-300/80 font-normal">
+              — {order.cancelled_reason}
+            </span>
+          )}
+        </div>
+        {getStepDate("CANCELLED") && (
+          <span className="font-mono text-[11px] text-red-300/80">
+            {getStepDate("CANCELLED")}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  if (status === "RETURNED") {
+    return (
+      <div className="px-4 py-3 rounded-xl bg-amber-950/40 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2.5 text-amber-200 font-semibold">
+          <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+          <span>Order Returned &amp; Refund Processing</span>
+        </div>
+        {getStepDate("RETURNED") && (
+          <span className="font-mono text-[11px] text-amber-300/80">
+            {getStepDate("RETURNED")}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const currentIdx = Math.max(
+    0,
+    TRACKING_STEPS.findIndex((s) => s.key === status)
+  );
+
+  return (
+    <div className="px-4 py-4 rounded-xl bg-obsidian border border-card-border/70">
+      <div className="grid grid-cols-5 gap-1.5 relative">
+        {TRACKING_STEPS.map((step, idx) => {
+          const isCompleted = idx < currentIdx || status === "DELIVERED";
+          const isCurrent = idx === currentIdx && status !== "DELIVERED";
+          const stepDate = getStepDate(step.key);
+
+          return (
+            <div
+              key={step.key}
+              className="flex flex-col items-center text-center relative"
+            >
+              {idx < TRACKING_STEPS.length - 1 && (
+                <div
+                  className={`absolute top-3 left-1/2 w-full h-[2px] z-0 ${
+                    idx < currentIdx ? "bg-lime" : "bg-card-border"
+                  }`}
+                />
+              )}
+
+              <div
+                className={`relative z-10 w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-extrabold border transition-colors ${
+                  isCompleted
+                    ? "bg-lime text-on-lime border-lime"
+                    : isCurrent
+                    ? "bg-lime/20 text-lime-bright border-lime ring-4 ring-lime/15"
+                    : "bg-surface-card text-neutral-500 border-card-border"
+                }`}
+              >
+                {isCompleted ? "✓" : idx + 1}
+              </div>
+
+              <span
+                className={`mt-2 text-[10px] sm:text-[11px] font-semibold leading-tight ${
+                  isCompleted || isCurrent ? "text-white" : "text-neutral-500"
+                }`}
+              >
+                {step.label}
+              </span>
+
+              {stepDate && (
+                <span className="mt-0.5 font-mono text-[9px] text-lime-bright/80">
+                  {stepDate}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 const Orders = () => {
   const [orders, setOrders] = useState([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [cancellingId, setCancellingId] = useState("");
+  const [downloadingId, setDownloadingId] = useState("");
+
+  // Debounce search so typing doesn't spam GET /orders/my
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   const loadMyOrders = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const { data } = await axiosClient.get("/orders/my");
+      const params = {};
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (statusFilter) params.status = statusFilter;
+
+      const { data } = await axiosClient.get("/orders/my", { params });
       const root = data?.data || data || {};
       const list = Array.isArray(root.orders)
         ? root.orders
@@ -58,7 +223,7 @@ const Orders = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [debouncedSearch, statusFilter]);
 
   useEffect(() => {
     loadMyOrders();
@@ -79,8 +244,43 @@ const Orders = () => {
     }
   };
 
+  const handleDownloadInvoice = async (order) => {
+    const orderId = order?._id || order?.id;
+    if (!orderId) return;
+    setError("");
+    setDownloadingId(orderId);
+    try {
+      const { data } = await axiosClient.get(`/orders/${orderId}/invoice`, {
+        responseType: "blob",
+      });
+      const pdfBlob =
+        data instanceof Blob
+          ? data
+          : new Blob([data], { type: "application/pdf" });
+      const url = URL.createObjectURL(pdfBlob);
+      const link = document.createElement("a");
+      const orderNo = order.order_number || orderId;
+      link.href = url;
+      link.download = `SmashGear-Invoice-${orderNo}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      const message = await parseBlobErrorMessage(
+        err,
+        "Failed to download PDF invoice."
+      );
+      setError(message);
+    } finally {
+      setDownloadingId("");
+    }
+  };
+
+  const hasActiveFilters = Boolean(debouncedSearch || statusFilter);
+
   return (
-    <div className="min-h-screen bg-obsidian text-white pt-24 pb-16">
+    <div className="bg-obsidian text-white pt-2 pb-16">
       <div className="max-w-[1200px] mx-auto px-5 lg:px-12 py-4 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -98,6 +298,64 @@ const Orders = () => {
           >
             + Shop More Gear
           </Link>
+        </div>
+
+        {/* Search & Status Filter Chips */}
+        <div className="p-4 rounded-2xl bg-surface-card border border-card-border space-y-3.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search by order ID (SG-...), product name, or brand..."
+                className="w-full bg-obsidian text-white text-xs sm:text-sm pl-4 pr-16 py-2.5 rounded-full border border-card-border focus:outline-none focus:border-lime"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput("")}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-neutral-400 hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("");
+                  setDebouncedSearch("");
+                  setStatusFilter("");
+                }}
+                className="px-3.5 py-2 rounded-full bg-obsidian border border-card-border text-[11px] font-mono text-neutral-300 hover:text-lime-bright hover:border-lime/50 shrink-0"
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {STATUS_FILTERS.map((chip) => {
+              const active = statusFilter === chip.key;
+              return (
+                <button
+                  key={chip.key || "ALL"}
+                  type="button"
+                  onClick={() => setStatusFilter(chip.key)}
+                  className={`px-3.5 py-1.5 rounded-full border font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                    active
+                      ? "bg-lime text-on-lime border-lime"
+                      : "bg-obsidian text-neutral-300 border-card-border hover:border-lime/60 hover:text-white"
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {error && (
@@ -118,14 +376,30 @@ const Orders = () => {
         ) : orders.length === 0 ? (
           <div className="p-12 rounded-2xl bg-surface-card border border-card-border text-center space-y-3">
             <p className="text-neutral-400">
-              You haven&apos;t placed any orders yet.
+              {hasActiveFilters
+                ? "No orders match your current search or status filter."
+                : "You haven't placed any orders yet."}
             </p>
-            <Link
-              to="/shop"
-              className="inline-block px-6 py-2.5 rounded-full bg-lime text-on-lime font-extrabold text-xs uppercase tracking-wider"
-            >
-              Browse Gear →
-            </Link>
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("");
+                  setDebouncedSearch("");
+                  setStatusFilter("");
+                }}
+                className="inline-block px-6 py-2.5 rounded-full bg-surface-high hover:bg-neutral-700 text-white font-bold text-xs uppercase tracking-wider"
+              >
+                Show All Orders
+              </button>
+            ) : (
+              <Link
+                to="/shop"
+                className="inline-block px-6 py-2.5 rounded-full bg-lime text-on-lime font-extrabold text-xs uppercase tracking-wider"
+              >
+                Browse Gear →
+              </Link>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -140,6 +414,7 @@ const Orders = () => {
                 order.payment_method || "COD"
               ).toUpperCase();
               const canCancel = status === "PLACED" || status === "CONFIRMED";
+              const isDownloading = downloadingId === order._id;
 
               const totalVal = resolveOrderTotal(order);
               const items = Array.isArray(order.items) ? order.items : [];
@@ -170,7 +445,15 @@ const Orders = () => {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isDownloading}
+                        onClick={() => handleDownloadInvoice(order)}
+                        className="px-3.5 py-1 rounded-full bg-surface-high hover:bg-neutral-700 border border-card-border text-xs font-bold uppercase tracking-wider text-lime-bright disabled:opacity-50"
+                      >
+                        {isDownloading ? "PDF..." : "PDF Invoice"}
+                      </button>
                       <span
                         className={`px-3 py-1 rounded-full border font-mono text-xs font-bold ${
                           status === "CANCELLED"
@@ -189,6 +472,9 @@ const Orders = () => {
                       </span>
                     </div>
                   </div>
+
+                  {/* Inline Order Fulfillment Timeline */}
+                  <OrderTimeline order={order} />
 
                   {items.length > 0 && (
                     <div className="space-y-2">
@@ -244,7 +530,6 @@ const Orders = () => {
                     </div>
                   )}
 
-                  {/* Return Request / Status Box */}
                   <OrderReturnBox order={order} onUpdated={loadMyOrders} />
 
                   {canCancel && (

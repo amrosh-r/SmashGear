@@ -1,9 +1,17 @@
 import React from "react";
-import { BrowserRouter, Routes, Route, Navigate, Outlet } from "react-router-dom";
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  Outlet,
+  useLocation,
+} from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/authContext.jsx";
 import { CartProvider } from "./context/cartContext.jsx";
 import Navbar from "./components/Navbar.jsx";
 import Footer from "./components/Footer.jsx";
+import BackButton from "./components/BackButton.jsx";
 
 // Auth Pages
 import Login from "./auth/login.jsx";
@@ -33,11 +41,13 @@ import ProductsAdmin from "./admin/products.jsx";
 import OrdersAdmin from "./admin/orders.jsx";
 import CouponsAdmin from "./admin/coupons.jsx";
 
-
 const StorefrontLayout = () => (
   <div className="min-h-screen bg-obsidian text-white flex flex-col">
     <Navbar />
     <main className="flex-1">
+      <div className="max-w-[1240px] mx-auto px-5 lg:px-12 pt-24 pb-2 relative z-20">
+        <BackButton />
+      </div>
       <Outlet />
     </main>
     <Footer />
@@ -46,6 +56,8 @@ const StorefrontLayout = () => (
 
 const ProtectedRoute = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
+
   if (loading) {
     return (
       <div className="min-h-screen bg-obsidian text-white flex items-center justify-center font-mono text-xs">
@@ -53,11 +65,17 @@ const ProtectedRoute = ({ children }) => {
       </div>
     );
   }
-  return isAuthenticated ? children : <Navigate to="/login" replace />;
+  return isAuthenticated ? (
+    children
+  ) : (
+    <Navigate to="/login" replace state={{ from: location }} />
+  );
 };
 
 const AdminRoute = ({ children }) => {
   const { user, isAuthenticated, loading } = useAuth();
+  const location = useLocation();
+
   if (loading) {
     return (
       <div className="min-h-screen bg-obsidian text-white flex items-center justify-center font-mono text-xs">
@@ -65,8 +83,10 @@ const AdminRoute = ({ children }) => {
       </div>
     );
   }
-  const isAdmin =
-    isAuthenticated && String(user?.role || "").toUpperCase() === "ADMIN";
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+  const isAdmin = String(user?.role || "").toUpperCase() === "ADMIN";
   return isAdmin ? children : <Navigate to="/" replace />;
 };
 
@@ -79,7 +99,10 @@ const AppRoutes = () => {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/otp" element={<Otp />} />
       <Route path="/reset-password" element={<ResetPassword />} />
-      <Route path="/resetpassword" element={<Navigate to="/reset-password" replace />} />
+      <Route
+        path="/resetpassword"
+        element={<Navigate to="/reset-password" replace />}
+      />
 
       {/* Storefront & User Routes */}
       <Route element={<StorefrontLayout />}>

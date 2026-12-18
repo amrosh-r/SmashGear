@@ -484,9 +484,12 @@ export const getOrderById = async (req, res, next) => {
 export const downloadOrderInvoice = async (req, res, next) => {
   try {
     const order = await findAuthorizedOrder(req.params.id, req.user, true);
+    if (res.headersSent) return;
     streamOrderInvoicePdf(order, res);
   } catch (err) {
-    next(err);
+    if (!res.headersSent) {
+      next(err);
+    }
   }
 };
 

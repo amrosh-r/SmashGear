@@ -143,10 +143,18 @@ const Cart = () => {
     const updated = demoItems
       .map((it) => {
         if (it._id !== itemId) return it;
+        if (delta < 0 && it.quantity <= 1) return it;
         const next = Math.min(MAX_QTY_PER_ITEM, it.quantity + delta);
         return { ...it, quantity: next };
       })
       .filter((it) => it.quantity > 0);
+    localStorage.setItem("smashgear_demo_bag", JSON.stringify(updated));
+    setDemoItems(updated);
+    notifyBagUpdated();
+  };
+
+  const removeDemoItem = (itemId) => {
+    const updated = demoItems.filter((it) => it._id !== itemId);
     localStorage.setItem("smashgear_demo_bag", JSON.stringify(updated));
     setDemoItems(updated);
     notifyBagUpdated();
@@ -275,7 +283,7 @@ const Cart = () => {
   const canCheckout = allItems.length > 0 && !hasInvalidItems;
 
   return (
-    <div className="cart-page max-w-[1240px] mx-auto px-5 lg:px-12 pt-24 pb-12 space-y-6">
+    <div className="cart-page max-w-[1240px] mx-auto px-5 lg:px-12 pt-4 pb-12 space-y-6">
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-3xl font-extrabold text-white">Court Bag</h1>
         {normalizedDemoItems.length > 0 && (
@@ -324,6 +332,7 @@ const Cart = () => {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-4">
             {allItems.map((item) => {
+              const atMinLimit = item.quantity <= 1;
               const atMaxLimit = item.quantity >= item.maxAllowed;
               const isBusy = updatingId === item._id;
 
@@ -370,15 +379,20 @@ const Cart = () => {
                   <div className="flex items-center gap-2 ml-auto">
                     <button
                       type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        item.isDemo
-                          ? updateDemoQty(item._id, -1)
-                          : updateBackendQty(item._id, item.quantity - 1)
-                      }
-                      className="w-8 h-8 rounded-full bg-obsidian border border-card-border text-white font-bold disabled:opacity-40"
+                      disabled={isBusy || atMinLimit}
+                      onClick={() => {
+                        if (atMinLimit) return;
+                        if (item.isDemo) {
+                          updateDemoQty(item._id, -1);
+                        } else {
+                          updateBackendQty(item._id, item.quantity - 1);
+                        }
+                      }}
+                      className="w-8 h-8 rounded-full bg-obsidian border border-card-border text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                       title={
-                        item.quantity <= 1 ? "Remove item" : "Decrease quantity"
+                        atMinLimit
+                          ? "Minimum quantity is 1"
+                          : "Decrease quantity"
                       }
                     >
                       -
@@ -394,7 +408,7 @@ const Cart = () => {
                           ? updateDemoQty(item._id, 1)
                           : updateBackendQty(item._id, item.quantity + 1)
                       }
-                      className="w-8 h-8 rounded-full bg-obsidian border border-card-border text-white font-bold disabled:opacity-40"
+                      className="w-8 h-8 rounded-full bg-obsidian border border-card-border text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                       title={
                         atMaxLimit
                           ? `Max ${item.maxAllowed} allowed`
@@ -408,7 +422,7 @@ const Cart = () => {
                       disabled={isBusy}
                       onClick={() =>
                         item.isDemo
-                          ? updateDemoQty(item._id, -item.quantity)
+                          ? removeDemoItem(item._id)
                           : updateBackendQty(item._id, 0)
                       }
                       className="ml-2 px-3 py-1.5 rounded-full bg-red-950/60 hover:bg-red-900/70 text-red-200 border border-red-500/30 text-[11px] font-bold uppercase disabled:opacity-40"

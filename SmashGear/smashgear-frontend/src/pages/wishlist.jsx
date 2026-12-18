@@ -1,80 +1,83 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
-import Navbar from "../components/Navbar";
-import "../style/pagescss/wishlist.css";
 
-const DEMO_WISHLIST_KEY = "smashgear_demo_wishlist";
-const DEMO_BAG_KEY = "smashgear_demo_bag";
+const notifyBagUpdated = () => {
+  window.dispatchEvent(new Event("smashgear:bag-updated"));
+};
 
 const formatRupees = (val = 0) =>
   `₹${Number(val || 0).toLocaleString("en-IN", {
-    maximumFractionDigits: 0,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
   })}`;
 
-const resolvePriceRupees = (item) => {
-  if (typeof item?.effectivePrice === "number") return item.effectivePrice;
-  if (typeof item?.discount_price === "number" && item.discount_price > 0) {
-    return item.discount_price;
+const resolveProductPrice = (product) => {
+  if (typeof product?.effective_price === "number") return product.effective_price;
+  if (
+    typeof product?.discount_price === "number" &&
+    product.discount_price < product.price
+  ) {
+    return product.discount_price;
   }
-  if (typeof item?.price === "number") return item.price;
-
-  const paiseCandidate =
-    item?.base_price_paise ??
-    item?.sale_price_paise ??
-    item?.price_paise ??
-    item?.variants?.[0]?.sale_price_paise ??
-    item?.variants?.[0]?.price_paise;
-
-  if (typeof paiseCandidate === "number") return paiseCandidate / 100;
-  if (typeof item?.base_price === "number") return item.base_price;
+  if (typeof product?.price === "number") return product.price;
+  if (typeof product?.sale_price_paise === "number") {
+    return product.sale_price_paise / 100;
+  }
+  if (typeof product?.price_paise === "number") {
+    return product.price_paise / 100;
+  }
   return 0;
 };
 
-const extractWishlistProducts = (payload) => {
-  const root = payload?.data || payload || {};
-  const list =
-    root.products ??
-    root.wishlist?.products ??
-    root.items ??
-    root.wishlist?.items ??
-    [];
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((entry) => entry?.product_id || entry?.product || entry)
-    .filter(Boolean);
+const resolveAvailableSizes = (product, item) => {
+  if (Array.isArray(product?.sizes) && product.sizes.length > 0) {
+    return product.sizes;
+  }
+  if (
+    Array.isArray(product?.available_sizes) &&
+    product.available_sizes.length > 0
+  ) {
+    return product.available_sizes;
+  }
+  if (Array.isArray(product?.shoe_sizes) && product.shoe_sizes.length > 0) {
+    return product.shoe_sizes;
+  }
+  if (Array.isArray(item?.sizes) && item.sizes.length > 0) {
+    return item.sizes;
+  }
+  return [];
 };
 
 const Wishlist = () => {
-  const [products, setProducts] = useState([]);
-  const [demoItems, setDemoItems] = useState([]);
+  const [items, setItems] = useState([]);
+  const [selectedSizes, setSelectedSizes] = useState({});
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const readDemoWishlist = () => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(DEMO_WISHLIST_KEY) || "[]");
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  };
-
   const loadWishlist = useCallback(async () => {
     setLoading(true);
     setError("");
-    setDemoItems(readDemoWishlist());
-
     try {
       const { data } = await axiosClient.get("/wishlist");
-      setProducts(extractWishlistProducts(data));
+      const root = data?.data || data || {};
+      const list = Array.isArray(root.items)
+        ? root.items
+        : Array.isArray(root.wishlist?.items)
+        ? root.wishlist.items
+        : Array.isArray(root.wishlist)
+        ? root.wishlist
+        : Array.isArray(root)
+        ? root
+        : [];
+      setItems(list);
     } catch (err) {
-      if (err.response?.status && err.response.status !== 404) {
-        setError(err.response?.data?.message || "Failed to load saved gear.");
+      if (err.response?.status !== 404) {
+        setError(err.response?.data?.message || "Failed to load wishlist.");
       }
-      setProducts([]);
+      setItems([]);
     } finally {
       setLoading(false);
     }
@@ -84,261 +87,231 @@ const Wishlist = () => {
     loadWishlist();
   }, [loadWishlist]);
 
-  const removeBackendItem = async (productId) => {
+  const handleSizeSelect = (productId, size) => {
+    setSelectedSizes((prev) => ({
+      ...prev,
+      [productId]: size,
+    }));
+    setError("");
+    setNotice("");
+  };
+
+  const handleRemove = async (productId) => {
     setError("");
     setNotice("");
     setBusyId(productId);
     try {
-      await axiosClient.post("/wishlist/toggle", { product_id: productId });
-      setProducts((prev) =>
-        prev.filter((item) => String(item._id) !== String(productId))
+      await axiosClient.delete(`/wishlist/${productId}`);
+      setItems((prev) =>
+        prev.filter((it) => {
+          const p = it.product_id || it.product || it;
+          return (p._id || p.id) !== productId;
+        })
       );
-      window.dispatchEvent(new Event("smashgear:wishlist-updated"));
-      setNotice("Removed from saved gear.");
+      setNotice("Removed from wishlist.");
     } catch (err) {
-      setError(err.response?.data?.message || "Could not remove item.");
+      setError(
+        err.response?.data?.message || "Could not remove item from wishlist."
+      );
     } finally {
       setBusyId("");
     }
-  };
-
-  const removeDemoItem = (productId) => {
-    const next = demoItems.filter((item) => item._id !== productId);
-    localStorage.setItem(DEMO_WISHLIST_KEY, JSON.stringify(next));
-    setDemoItems(next);
-    window.dispatchEvent(new Event("smashgear:wishlist-updated"));
-    setNotice("Removed local saved item.");
   };
 
   const handleMoveToCart = async (item) => {
+    const product = item.product_id || item.product || item;
+    const productId = product._id || product.id;
+    const sizes = resolveAvailableSizes(product, item);
+    const chosenSize = selectedSizes[productId] || item.shoe_size || "";
+
     setError("");
     setNotice("");
-    setBusyId(item._id);
 
-    try {
-      if (item.isDemo) {
-        // Move demo item to local bag and remove from local wishlist
-        const savedBag = JSON.parse(
-          localStorage.getItem(DEMO_BAG_KEY) || "[]"
-        );
-        const bagList = Array.isArray(savedBag) ? savedBag : [];
-        const existingIdx = bagList.findIndex((b) => b._id === item._id);
-        if (existingIdx > -1) {
-          bagList[existingIdx].quantity =
-            Number(bagList[existingIdx].quantity || 1) + 1;
-        } else {
-          bagList.push({ ...item, quantity: 1 });
-        }
-        localStorage.setItem(DEMO_BAG_KEY, JSON.stringify(bagList));
-
-        const nextWish = demoItems.filter((w) => w._id !== item._id);
-        localStorage.setItem(DEMO_WISHLIST_KEY, JSON.stringify(nextWish));
-        setDemoItems(nextWish);
-      } else {
-        // 1. Add product to cart
-        await axiosClient.post("/cart/items", {
-          product_id: item._id,
-          quantity: 1,
-        });
-
-        // 2. Remove from wishlist if backend didn't auto-remove on cart add
-        try {
-          const { data: wishRes } = await axiosClient.get("/wishlist");
-          const currentWish = extractWishlistProducts(wishRes);
-          const stillInWishlist = currentWish.some(
-            (w) => String(w._id) === String(item._id)
-          );
-          if (stillInWishlist) {
-            await axiosClient.post("/wishlist/toggle", {
-              product_id: item._id,
-            });
-          }
-        } catch {
-          // Ignore secondary check error
-        }
-
-        setProducts((prev) =>
-          prev.filter((w) => String(w._id) !== String(item._id))
-        );
-      }
-
-      window.dispatchEvent(new Event("smashgear:bag-updated"));
-      window.dispatchEvent(new Event("smashgear:wishlist-updated"));
-      setNotice(`Moved "${item.name || "Gear"}" to your court bag.`);
-    } catch (err) {
+    if (sizes.length > 0 && !chosenSize) {
       setError(
-        err.response?.data?.message || "Could not move item to your bag."
+        `Please select a size for ${product.name || "this item"} before adding to bag.`
       );
+      return;
+    }
+
+    setBusyId(productId);
+    try {
+      await axiosClient.post("/cart/items", {
+        product_id: productId,
+        quantity: 1,
+        ...(chosenSize ? { shoe_size: chosenSize } : {}),
+      });
+
+      notifyBagUpdated();
+      setNotice(
+        `${product.name || "Item"}${
+          chosenSize ? ` (Size: ${chosenSize})` : ""
+        } added to bag.`
+      );
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not add item to bag.");
     } finally {
       setBusyId("");
     }
   };
 
-  const allSaved = [
-    ...products.map((p, idx) => ({
-      ...p,
-      _rowKey: `api-${p._id || idx}`,
-      isDemo: false,
-    })),
-    ...demoItems.map((p, idx) => ({
-      ...p,
-      _rowKey: `demo-${p._id || idx}`,
-      isDemo: true,
-    })),
-  ];
-
   return (
-    <div className="min-h-screen bg-obsidian text-white pt-24 pb-16">
-      <Navbar />
+    <div className="max-w-[1240px] mx-auto px-5 lg:px-12 pt-4 pb-16 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-mono uppercase tracking-widest text-lime-bright">
+            Saved Gear
+          </p>
+          <h1 className="text-3xl font-extrabold text-white tracking-tight mt-0.5">
+            My Wishlist ({items.length})
+          </h1>
+        </div>
+        <Link
+          to="/shop"
+          className="px-4 py-2 rounded-full bg-surface-card hover:bg-surface-high border border-card-border text-xs font-bold uppercase tracking-wider text-neutral-200"
+        >
+          + Browse Gear
+        </Link>
+      </div>
 
-      <div className="wishlist-page max-w-[1240px] mx-auto px-5 lg:px-12 py-4 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="w-2 h-2 rounded-full bg-lime-bright" />
-              <span className="text-[11px] text-lime-bright tracking-widest uppercase font-bold">
-                Personal Gear Locker
-              </span>
-            </div>
-            <h1 className="text-3xl font-extrabold text-white tracking-tight">
-              Saved Gear Wishlist
-            </h1>
-          </div>
+      {error && (
+        <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-lime/10 border border-lime/40 text-lime-bright text-xs">
+          {notice}
+        </div>
+      )}
 
+      {loading ? (
+        <div className="py-16 text-center font-mono text-xs text-neutral-400">
+          LOADING WISHLIST...
+        </div>
+      ) : items.length === 0 ? (
+        <div className="p-12 rounded-2xl bg-surface-card border border-card-border text-center space-y-4">
+          <p className="text-neutral-400">Your wishlist is empty.</p>
           <Link
             to="/shop"
-            className="px-4 py-2 rounded-full bg-surface-card hover:bg-surface-high border border-card-border text-xs font-bold uppercase tracking-wider text-neutral-200 self-start sm:self-auto"
+            className="inline-block px-6 py-3 rounded-full bg-lime text-on-lime font-extrabold text-xs uppercase tracking-wider"
           >
-            + Add More Gear
+            Explore Court Gear →
           </Link>
         </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {items.map((item, idx) => {
+            const product = item.product_id || item.product || item;
+            const productId = product._id || product.id || `wish-${idx}`;
+            const image = product.image || product.images?.[0] || "";
+            const price = resolveProductPrice(product);
+            const sizes = resolveAvailableSizes(product, item);
+            const activeSize =
+              selectedSizes[productId] || item.shoe_size || "";
+            const isBusy = busyId === productId;
+            const outOfStock =
+              product.is_available === false ||
+              (typeof product.stock === "number" && product.stock <= 0);
 
-        {error && (
-          <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs">
-            {error}
-          </div>
-        )}
-        {notice && (
-          <div className="p-3.5 rounded-xl bg-lime/10 border border-lime/40 text-lime-bright text-xs">
-            {notice}
-          </div>
-        )}
+            return (
+              <div
+                key={productId}
+                className="p-5 rounded-2xl bg-surface-card border border-card-border flex flex-col gap-4"
+              >
+                <div className="flex items-start gap-4">
+                  {image ? (
+                    <img
+                      src={image}
+                      alt={product.name || "Court Gear"}
+                      className="w-20 h-20 rounded-xl object-cover bg-obsidian border border-card-border shrink-0"
+                    />
+                  ) : (
+                    <div className="w-20 h-20 rounded-xl bg-obsidian border border-card-border flex items-center justify-center text-neutral-500 text-xs font-mono shrink-0">
+                      NO IMG
+                    </div>
+                  )}
 
-        {loading ? (
-          <div className="py-12 text-center font-mono text-xs text-neutral-400">
-            LOADING SAVED GEAR...
-          </div>
-        ) : allSaved.length === 0 ? (
-          <div className="p-12 rounded-2xl bg-surface-card border border-card-border text-center space-y-3">
-            <p className="text-neutral-400">No saved gear yet.</p>
-            <Link
-              to="/shop"
-              className="inline-block px-6 py-2.5 rounded-full bg-lime text-on-lime font-extrabold text-xs uppercase tracking-wider"
-            >
-              Explore Catalog →
-            </Link>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {allSaved.map((p) => {
-              const firstImg = Array.isArray(p.images) ? p.images[0] : null;
-              const imgUrl =
-                (typeof firstImg === "string" ? firstImg : null) ||
-                p.images?.find((i) => i?.is_primary)?.url ||
-                p.images?.[0]?.url ||
-                p.image_url ||
-                "/images/smashgear-court.svg";
-
-              const brandLabel =
-                typeof p.brand === "string"
-                  ? p.brand
-                  : p.brand?.name || "SMASHGEAR";
-
-              const priceRupees = resolvePriceRupees(p);
-              const outOfStock =
-                typeof p.stock === "number" && Number(p.stock) < 1;
-
-              return (
-                <div
-                  key={p._rowKey}
-                  className="p-5 rounded-2xl bg-surface-card border border-card-border hover:border-lime/40 transition-all flex flex-col justify-between gap-4"
-                >
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <Link
-                      to={`/products/${p.slug || p._id}`}
-                      className="w-full h-40 rounded-xl bg-obsidian flex items-center justify-center p-3 mb-4 overflow-hidden"
+                      to={`/products/${productId}`}
+                      className="font-bold text-white hover:text-lime-bright line-clamp-2"
                     >
-                      <img
-                        src={imgUrl}
-                        alt={p.name || "Saved Gear"}
-                        className="w-full h-full object-contain hover:scale-105 transition-transform duration-300"
-                      />
+                      {product.name || "Court Gear"}
                     </Link>
+                    {product.brand && (
+                      <p className="text-[11px] font-mono text-neutral-400 mt-0.5 uppercase">
+                        {product.brand}
+                      </p>
+                    )}
+                    <p className="text-sm font-mono font-extrabold text-lime-bright mt-1.5">
+                      {formatRupees(price)}
+                    </p>
+                  </div>
+                </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono text-lime-bright uppercase font-bold">
-                        {brandLabel}
+                {sizes.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-neutral-400 uppercase">
+                        Select Size
                       </span>
-                      {p.isDemo && (
-                        <span className="text-[10px] font-mono text-neutral-400 uppercase">
-                          Local
+                      {activeSize && (
+                        <span className="text-lime-bright font-bold">
+                          Selected: {activeSize}
                         </span>
                       )}
                     </div>
-
-                    <Link
-                      to={`/products/${p.slug || p._id}`}
-                      className="text-base font-bold text-white hover:text-lime-bright block mt-1 line-clamp-1"
-                    >
-                      {p.name || "Court Gear"}
-                    </Link>
-
-                    <div className="text-sm font-mono font-bold text-neutral-200 mt-2">
-                      {formatRupees(priceRupees)}
+                    <div className="flex flex-wrap gap-1.5">
+                      {sizes.map((size) => {
+                        const isSelected = activeSize === size;
+                        return (
+                          <button
+                            key={size}
+                            type="button"
+                            disabled={outOfStock || isBusy}
+                            onClick={() => handleSizeSelect(productId, size)}
+                            className={`px-2.5 py-1 rounded-lg border font-mono text-xs font-bold transition-colors disabled:opacity-40 ${
+                              isSelected
+                                ? "bg-lime text-on-lime border-lime"
+                                : "bg-obsidian text-neutral-300 border-card-border hover:border-lime/60"
+                            }`}
+                          >
+                            {size}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
+                )}
 
-                  <div className="space-y-3 pt-3 border-t border-card-border/60">
-                    <button
-                      type="button"
-                      disabled={outOfStock || busyId === p._id}
-                      onClick={() => handleMoveToCart(p)}
-                      className="w-full py-2.5 px-4 rounded-full bg-lime hover:bg-lime-bright disabled:opacity-40 text-on-lime text-xs font-extrabold uppercase tracking-wider transition-all"
-                    >
-                      {outOfStock
-                        ? "Out of Stock"
-                        : busyId === p._id
-                        ? "Moving..."
-                        : "Move to Bag"}
-                    </button>
-
-                    <div className="flex items-center justify-between">
-                      <Link
-                        to={`/products/${p.slug || p._id}`}
-                        className="text-xs font-bold text-lime-bright uppercase hover:underline"
-                      >
-                        View Spec →
-                      </Link>
-                      <button
-                        type="button"
-                        disabled={busyId === p._id}
-                        onClick={() =>
-                          p.isDemo
-                            ? removeDemoItem(p._id)
-                            : removeBackendItem(p._id)
-                        }
-                        className="text-xs font-semibold text-red-300 hover:text-red-200 hover:underline disabled:opacity-40"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
+                <div className="mt-auto pt-2 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy || outOfStock}
+                    onClick={() => handleMoveToCart(item)}
+                    className="flex-1 py-2.5 rounded-full bg-lime hover:bg-lime-bright disabled:opacity-40 disabled:cursor-not-allowed text-on-lime font-extrabold text-xs uppercase tracking-wider transition-all"
+                  >
+                    {outOfStock
+                      ? "Out of Stock"
+                      : isBusy
+                      ? "Adding..."
+                      : "Move to Bag"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleRemove(productId)}
+                    className="px-3.5 py-2.5 rounded-full bg-red-950/60 hover:bg-red-900/70 text-red-200 border border-red-500/30 text-[11px] font-bold uppercase disabled:opacity-40"
+                  >
+                    Remove
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

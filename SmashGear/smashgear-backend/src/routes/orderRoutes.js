@@ -1,112 +1,112 @@
-import { Router } from "express";
-import { body, validationResult } from "express-validator";
-import {
-  placeOrder,
-  getMyOrders,
-  getOrderById,
-  downloadOrderInvoice,
-  cancelOrder,
-  requestOrderReturn,
-  getAllOrders,
-  updateOrderStatus,
-  reviewReturnRequest,
-} from "../controllers/orderController.js";
-import { protect, restrictTo } from "../middlewares/authMiddleware.js";
-import { AppError } from "../utils/AppError.js";
+  import { Router } from "express";
+  import { body, validationResult } from "express-validator";
+  import {
+    placeOrder,
+    getMyOrders,
+    getOrderById,
+    downloadOrderInvoice,
+    cancelOrder,
+    requestOrderReturn,
+    getAllOrders,
+    updateOrderStatus,
+    reviewReturnRequest,
+  } from "../controllers/orderController.js";
+  import { protect, restrictTo } from "../middlewares/authMiddleware.js";
+  import { AppError } from "../utils/AppError.js";
 
-const router = Router();
+  const router = Router();
 
-const validate = (req, res, next) => {
-  const result = validationResult(req);
-  if (!result.isEmpty()) {
-    return next(
-      new AppError(
-        "Validation failed",
-        400,
-        result.array().map((e) => ({ field: e.path, message: e.msg }))
-      )
-    );
-  }
-  next();
-};
+  const validate = (req, res, next) => {
+    const result = validationResult(req);
+    if (!result.isEmpty()) {
+      return next(
+        new AppError(
+          "Validation failed",
+          400,
+          result.array().map((e) => ({ field: e.path, message: e.msg }))
+        )
+      );
+    }
+    next();
+  };
 
-router.use(protect);
+  router.use(protect);
 
-// Customer routes
-router.post(
-  "/checkout",
-  [
-    body("payment_method")
-      .optional()
-      .isIn(["COD", "ONLINE"])
-      .withMessage("Payment method must be COD or ONLINE"),
-    body("notes")
-      .optional()
-      .isLength({ max: 300 })
-      .withMessage("Notes cannot exceed 300 characters"),
-  ],
-  validate,
-  placeOrder
-);
+  // Customer routes
+  router.post(
+    "/checkout",
+    [
+      body("payment_method")
+        .optional()
+        .isIn(["COD", "ONLINE"])
+        .withMessage("Payment method must be COD or ONLINE"),
+      body("notes")
+        .optional()
+        .isLength({ max: 300 })
+        .withMessage("Notes cannot exceed 300 characters"),
+    ],
+    validate,
+    placeOrder
+  );
 
-router.get("/my", getMyOrders);
-router.get("/:id/invoice", downloadOrderInvoice);
-router.patch("/:id/cancel", cancelOrder);
-router.patch(
-  "/:id/return",
-  [
-    body("reason")
-      .trim()
-      .notEmpty()
-      .withMessage("Return reason is required"),
-  ],
-  validate,
-  requestOrderReturn
-);
+  router.get("/my", getMyOrders);
+  router.get("/:id/invoice", downloadOrderInvoice);
+  router.patch("/:id/cancel", cancelOrder);
+  router.patch(
+    "/:id/return",
+    [
+      body("reason")
+        .trim()
+        .notEmpty()
+        .withMessage("Return reason is required"),
+    ],
+    validate,
+    requestOrderReturn
+  );
 
-// Admin routes
-router.get("/", restrictTo("ADMIN"), getAllOrders);
+  // Admin routes
+  router.get("/", restrictTo("ADMIN"), getAllOrders);
 
-router.patch(
-  "/:id/status",
-  restrictTo("ADMIN"),
-  [
-    body("order_status")
-      .optional()
-      .isIn([
-        "PLACED",
-        "CONFIRMED",
-        "SHIPPED",
-        "OUT_FOR_DELIVERY",
-        "DELIVERED",
-        "RETURNED",
-        "CANCELLED",
-      ])
-      .withMessage("Invalid order status"),
-    body("payment_status")
-      .optional()
-      .isIn(["PENDING", "PAID", "FAILED", "REFUND_PENDING", "REFUNDED"])
-      .withMessage("Invalid payment status"),
-  ],
-  validate,
-  updateOrderStatus
-);
+  router.patch(
+    "/:id/status",
+    restrictTo("ADMIN"),
+    [
+      body("order_status")
+        .optional()
+        .isIn([
+          "PLACED",
+          "CONFIRMED",
+          "SHIPPED",
+          "OUT_FOR_DELIVERY",
+          "DELIVERED",
+          "RETURNED",
+          "CANCELLED",
+        ])
+        .withMessage("Invalid order status"),
+      body("payment_status")
+        .optional()
+        .isIn(["PENDING", "PAID", "FAILED", "REFUND_PENDING", "REFUNDED"])
+        .withMessage("Invalid payment status"),
+    ],
+    validate,
+    updateOrderStatus
+  );
 
-router.patch(
-  "/:id/return-review",
-  restrictTo("ADMIN"),
-  [
-    body("action")
-      .trim()
-      .toUpperCase()
-      .isIn(["APPROVE", "REJECT", "COMPLETE"])
-      .withMessage("Action must be APPROVE, REJECT, or COMPLETE"),
-  ],
-  validate,
-  reviewReturnRequest
-);
+  router.patch(
+    "/:id/return-review",
+    restrictTo("ADMIN"),
+    [
+      body("action")
+        .trim()
+        .toUpperCase()
+        .isIn(["APPROVE", "REJECT", "COMPLETE"])
+        .withMessage("Action must be APPROVE, REJECT, or COMPLETE"),
+    ],
+    validate,
+    reviewReturnRequest
+  );
 
-// Shared customer/admin single-order lookup (keep after specific /:id/* routes)
-router.get("/:id", getOrderById);
+  // Shared customer/admin single-order lookup (keep after specific /:id/* routes)
+  router.get("/:id", getOrderById);
 
-export default router;
+  export default router;

@@ -8,8 +8,42 @@ import "../style/pagescss/signup.css";
 const SIGNUP_BG =
   "https://lh3.googleusercontent.com/aida-public/AB6AXuDk6luc48HhmtSoLMPxdip6OyEA5MnZK_kWEF3NWehQuc9rAGdz6H1-BnImUrZ2I64x6fHqkp1jd2cGuRKBOkIy1Mm-aIMF4lpNm7ol-9TZQnbeQOX9DNne9FnI7Sz32b6kj-khCaT1FoZ5wp0qLz5CU0a9jIsVttaRui5i3mXwJoU8gf0Kr2SuX3pXxFiUhyljCp7kARODEGCUgV8WSmt0thqttOqXoDR_1eXLSKc";
 
+const DISPOSABLE_DOMAINS = new Set([
+  "mailinator.com",
+  "guerrillamail.com",
+  "10minutemail.com",
+  "tempmail.com",
+  "yopmail.com",
+  "throwaway.email",
+  "fakeinbox.com",
+  "trashmail.com",
+]);
+
+const STRICT_EMAIL_REGEX =
+  /^(?!.*\.\.)[a-zA-Z0-9](?:[a-zA-Z0-9._%+-]{1,62}[a-zA-Z0-9])?@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z]{2,})+$/;
+
 const STRONG_PASSWORD_REGEX =
   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#])[A-Za-z\d@$!%*?&#]{8,}$/;
+
+const validateStrictEmail = (rawEmail = "") => {
+  const email = String(rawEmail).trim().toLowerCase();
+  if (!email) return "Email address is required.";
+  if (!STRICT_EMAIL_REGEX.test(email)) {
+    return "Enter a valid email address (e.g. name@example.com).";
+  }
+
+  const [localPart, domain] = email.split("@");
+  if (/^\d+$/.test(localPart)) {
+    return "Email username cannot contain only numbers.";
+  }
+  if (localPart.length < 3 || !/[a-z]/.test(localPart)) {
+    return "Enter a realistic email address with at least 3 characters before @.";
+  }
+  if (DISPOSABLE_DOMAINS.has(domain)) {
+    return "Temporary or disposable email addresses are not allowed.";
+  }
+  return "";
+};
 
 const Signup = () => {
   const [form, setForm] = useState({
@@ -17,8 +51,10 @@ const Signup = () => {
     email: "",
     phone: "",
     password: "",
+    confirmPassword: "",
   });
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -37,14 +73,23 @@ const Signup = () => {
     if (form.full_name.trim().length < 2) {
       return "Full name must be at least 2 characters.";
     }
-    if (!/^\S+@\S+\.\S+$/.test(form.email.trim())) {
-      return "Enter a valid email address.";
+
+    const emailErr = validateStrictEmail(form.email);
+    if (emailErr) {
+      return emailErr;
     }
+
     if (!/^[6-9][0-9]{9}$/.test(form.phone.trim())) {
       return "Enter a valid 10-digit Indian mobile number.";
     }
     if (!STRONG_PASSWORD_REGEX.test(form.password)) {
       return "Password must be at least 8 characters and include 1 uppercase letter, 1 lowercase letter, 1 number, and 1 special character (@$!%*?&#).";
+    }
+    if (!form.confirmPassword) {
+      return "Please confirm your password.";
+    }
+    if (form.password !== form.confirmPassword) {
+      return "Passwords do not match.";
     }
     return "";
   };
@@ -61,7 +106,7 @@ const Signup = () => {
 
     setLoading(true);
     try {
-      const normalizedEmail = form.email.trim();
+      const normalizedEmail = form.email.trim().toLowerCase();
       const { data } = await axiosClient.post("/auth/register", {
         full_name: form.full_name.trim(),
         email: normalizedEmail,
@@ -73,7 +118,8 @@ const Signup = () => {
         state: {
           email: normalizedEmail,
           otpMeta: data.data,
-          infoMessage: data.message || "6-digit security token sent to your email.",
+          infoMessage:
+            data.message || "6-digit security token sent to your email.",
         },
       });
     } catch (err) {
@@ -270,6 +316,32 @@ const Signup = () => {
                 >
                   <span className="material-symbols-outlined text-[18px]">
                     {showPassword ? "visibility_off" : "visibility"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold tracking-widest text-neutral-300 uppercase mb-1.5">
+                CONFIRM PASSWORD
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type={showConfirmPassword ? "text" : "password"}
+                  name="confirmPassword"
+                  value={form.confirmPassword}
+                  onChange={handleChange}
+                  placeholder="Re-enter your password"
+                  className="w-full bg-white text-neutral-900 placeholder:text-neutral-400 font-medium px-4 py-3 pr-11 rounded-xl border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-lime text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label="Toggle confirm password visibility"
+                  className="absolute right-3.5 text-neutral-500 hover:text-neutral-900 p-1"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    {showConfirmPassword ? "visibility_off" : "visibility"}
                   </span>
                 </button>
               </div>

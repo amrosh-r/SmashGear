@@ -4,6 +4,39 @@ import axiosClient from "../api/axiosClient";
 import { useAuth } from "../context/authContext";
 import "../style/pagescss/editProfile.css";
 
+const DISPOSABLE_DOMAINS = new Set([
+  "mailinator.com",
+  "guerrillamail.com",
+  "10minutemail.com",
+  "tempmail.com",
+  "yopmail.com",
+  "throwaway.email",
+  "fakeinbox.com",
+  "trashmail.com",
+]);
+
+const STRICT_EMAIL_REGEX =
+  /^(?!.*\.\.)[a-zA-Z0-9](?:[a-zA-Z0-9._%+-]{1,62}[a-zA-Z0-9])?@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z]{2,})+$/;
+
+const validateStrictEmail = (rawEmail = "") => {
+  const email = String(rawEmail).trim().toLowerCase();
+  if (!email) return "Email address is required.";
+  if (!STRICT_EMAIL_REGEX.test(email)) {
+    return "Enter a valid email address (e.g. name@example.com).";
+  }
+  const [localPart, domain] = email.split("@");
+  if (/^\d+$/.test(localPart)) {
+    return "Email username cannot contain only numbers.";
+  }
+  if (localPart.length < 3 || !/[a-z]/.test(localPart)) {
+    return "Enter a realistic email address with at least 3 characters before @.";
+  }
+  if (DISPOSABLE_DOMAINS.has(domain)) {
+    return "Temporary or disposable email addresses are not allowed.";
+  }
+  return "";
+};
+
 const EditProfile = () => {
   const { user, refreshUser } = useAuth();
 
@@ -34,11 +67,12 @@ const EditProfile = () => {
   const [emailLoading, setEmailLoading] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const loadCurrent = async () => {
       try {
         const { data } = await axiosClient.get("/users/profile");
-        const p = data?.profile || user;
-        if (p) {
+        const p = data?.profile || data?.user || user;
+        if (active && p) {
           setProfileForm({
             full_name: p.full_name || "",
             phone: p.phone || "",
@@ -46,7 +80,7 @@ const EditProfile = () => {
           });
         }
       } catch {
-        if (user) {
+        if (active && user) {
           setProfileForm({
             full_name: user.full_name || "",
             phone: user.phone || "",
@@ -56,7 +90,11 @@ const EditProfile = () => {
       }
     };
     loadCurrent();
-  }, [user]);
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (resendLeft <= 0) return;
@@ -148,6 +186,15 @@ const EditProfile = () => {
         phone: profileForm.phone.trim(),
         profile_image_url: profileForm.profile_image_url.trim(),
       });
+      const updated = data?.profile || data?.user;
+      if (updated) {
+        setProfileForm({
+          full_name: updated.full_name || profileForm.full_name.trim(),
+          phone: updated.phone || profileForm.phone.trim(),
+          profile_image_url:
+            updated.profile_image_url ?? profileForm.profile_image_url.trim(),
+        });
+      }
       setProfileMsg(data.message || "Profile updated successfully.");
       await refreshUser();
     } catch (err) {
@@ -205,15 +252,16 @@ const EditProfile = () => {
     setEmailMsg("");
     setEmailErr("");
 
-    if (!/^\S+@\S+\.\S+$/.test(newEmail.trim())) {
-      setEmailErr("Enter a valid new email address.");
+    const validationErr = validateStrictEmail(newEmail);
+    if (validationErr) {
+      setEmailErr(validationErr);
       return;
     }
 
     setEmailLoading(true);
     try {
       const { data } = await axiosClient.post("/users/request-email-change", {
-        new_email: newEmail.trim(),
+        new_email: newEmail.trim().toLowerCase(),
       });
       setOtpSent(true);
       setResendLeft(Number(data?.data?.resend_after_sec ?? 60));
@@ -241,7 +289,7 @@ const EditProfile = () => {
     setEmailLoading(true);
     try {
       const { data } = await axiosClient.post("/users/verify-email-change", {
-        new_email: newEmail.trim(),
+        new_email: newEmail.trim().toLowerCase(),
         otp: emailOtp.trim(),
       });
       setEmailMsg(data.message || "Email address verified and updated.");
@@ -376,9 +424,14 @@ const EditProfile = () => {
               </label>
               <input
                 type="tel"
+                inputMode="numeric"
+                maxLength={10}
                 value={profileForm.phone}
                 onChange={(e) =>
-                  setProfileForm((p) => ({ ...p, phone: e.target.value }))
+                  setProfileForm((p) => ({
+                    ...p,
+                    phone: e.target.value.replace(/\D/g, "").slice(0, 10),
+                  }))
                 }
                 placeholder="9876543210"
                 className="w-full bg-obsidian text-white font-mono px-4 py-3 rounded-xl border border-card-border focus:outline-none focus:border-lime text-sm"
