@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
 import { useAuth } from "../context/authContext";
@@ -23,6 +23,7 @@ const Profile = () => {
   const { refreshUser } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const didInitRef = useRef(false);
 
   const [profile, setProfile] = useState(null);
   const [addresses, setAddresses] = useState([]);
@@ -62,22 +63,25 @@ const Profile = () => {
       setProfile(loadedProfile);
       setAddresses(loadedAddresses);
 
-      if (location.state?.openAddAddress || loadedAddresses.length === 0) {
-        setEditingId(null);
-        setAddrForm({
-          ...emptyAddressForm,
-          full_name: loadedProfile?.full_name || "",
-          phone: loadedProfile?.phone || "",
-          is_default: loadedAddresses.length === 0,
-        });
-        setShowAddressForm(true);
+      if (!didInitRef.current) {
+        didInitRef.current = true;
+        if (location.state?.openAddAddress || loadedAddresses.length === 0) {
+          setEditingId(null);
+          setAddrForm({
+            ...emptyAddressForm,
+            full_name: loadedProfile?.full_name || "",
+            phone: loadedProfile?.phone || "",
+            is_default: loadedAddresses.length === 0,
+          });
+          setShowAddressForm(true);
+        }
       }
     } catch (err) {
       setError(err.response?.data?.message || "Failed to load profile.");
     } finally {
       setLoading(false);
     }
-  }, [location.state]);
+  }, [location.state?.openAddAddress]);
 
   useEffect(() => {
     loadProfileAndAddresses();
@@ -182,7 +186,7 @@ const Profile = () => {
         city: addrForm.city.trim(),
         state: addrForm.state.trim(),
         pincode: addrForm.pincode.trim(),
-        is_default: addrForm.is_default,
+        is_default: Boolean(addrForm.is_default),
       };
 
       if (editingId) {

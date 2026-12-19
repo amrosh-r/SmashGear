@@ -4,6 +4,7 @@ const money = (v) => Number(v || 0).toFixed(2);
 
 export const streamOrderInvoicePdf = (order, res) => {
   const doc = new PDFDocument({ margin: 48, size: "A4" });
+  const contentWidth = doc.page.width - 96; // 48px left + 48px right margin
   const orderNo = String(order?.order_number || order?._id || "ORDER").replace(
     /[^\w-]/g,
     "-"
@@ -30,13 +31,16 @@ export const streamOrderInvoicePdf = (order, res) => {
 
   doc.pipe(res);
 
-  // Header
+  // Header (fixed width prevents clipping/alignment glitches)
   const topY = doc.y;
   doc.fontSize(20).fillColor("#111111").text("SMASHGEAR", 48, topY);
   doc
     .fontSize(10)
     .fillColor("#555555")
-    .text("Tax / Order Invoice", 48, topY + 6, { align: "right" });
+    .text("Tax / Order Invoice", 48, topY + 6, {
+      width: contentWidth,
+      align: "right",
+    });
 
   doc.moveDown(1.2);
   const createdAt = order?.created_at || order?.createdAt || Date.now();
@@ -61,7 +65,11 @@ export const streamOrderInvoicePdf = (order, res) => {
   doc
     .fontSize(10)
     .fillColor("#222222")
-    .text(`${addr.full_name || addr.recipient_name || ""} ${addr.phone ? `(${addr.phone})` : ""}`.trim())
+    .text(
+      `${addr.full_name || addr.recipient_name || ""} ${
+        addr.phone ? `(${addr.phone})` : ""
+      }`.trim()
+    )
     .text(addr.address_line1 || "")
     .text(
       [addr.address_line2, addr.city, addr.state, addr.postal_code]
@@ -107,26 +115,40 @@ export const streamOrderInvoicePdf = (order, res) => {
   doc
     .fontSize(10)
     .fillColor("#222222")
-    .text(`Subtotal: ₹${money(pricing.subtotal)}`, { align: "right" })
-    .text(`Shipping Fee: ₹${money(pricing.shipping_fee)}`, { align: "right" });
+    .text(`Subtotal: ₹${money(pricing.subtotal)}`, {
+      width: contentWidth,
+      align: "right",
+    })
+    .text(`Shipping Fee: ₹${money(pricing.shipping_fee)}`, {
+      width: contentWidth,
+      align: "right",
+    });
 
   if (Number(pricing.tax_amount || 0) > 0) {
-    doc.text(`Tax: ₹${money(pricing.tax_amount)}`, { align: "right" });
+    doc.text(`Tax: ₹${money(pricing.tax_amount)}`, {
+      width: contentWidth,
+      align: "right",
+    });
   }
+
   if (discount > 0) {
     const label = order?.coupon_code_snapshot
       ? `Discount (${order.coupon_code_snapshot})`
       : "Discount";
-    doc.text(`${label}: -₹${money(discount)}`, { align: "right" });
+    doc.text(`${label}: -₹${money(discount)}`, {
+      width: contentWidth,
+      align: "right",
+    });
   }
 
   doc.moveDown(0.4);
   doc
     .fontSize(12)
     .fillColor("#000000")
-    .text(`Total Amount: ₹${money(pricing.total_amount ?? order?.total_amount)}`, {
-      align: "right",
-    });
+    .text(
+      `Total Amount: ₹${money(pricing.total_amount ?? order?.total_amount)}`,
+      { width: contentWidth, align: "right" }
+    );
 
   doc.end();
 };

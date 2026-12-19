@@ -2,6 +2,16 @@ import mongoose from "mongoose";
 import Address from "../models/Address.js";
 import { AppError } from "../utils/AppError.js";
 
+const parseBoolean = (val, fallback = false) => {
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const normalized = val.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  return fallback;
+};
+
 // GET /api/addresses
 export const getAddresses = async (req, res, next) => {
   try {
@@ -37,11 +47,15 @@ export const addAddress = async (req, res, next) => {
       is_default,
     } = req.body;
 
+    const wantsDefault = parseBoolean(is_default, false);
     const existingCount = await Address.countDocuments({ user_id: userId });
-    const shouldBeDefault = existingCount === 0 || Boolean(is_default);
+    const shouldBeDefault = existingCount === 0 || wantsDefault;
 
     if (shouldBeDefault && existingCount > 0) {
-      await Address.updateMany({ user_id: userId }, { $set: { is_default: false } });
+      await Address.updateMany(
+        { user_id: userId },
+        { $set: { is_default: false } }
+      );
     }
 
     const address = await Address.create({
@@ -99,12 +113,26 @@ export const updateAddress = async (req, res, next) => {
       }
     });
 
-    if (req.body.is_default === true && !address.is_default) {
-      await Address.updateMany(
-        { user_id: req.user._id, _id: { $ne: address._id } },
-        { $set: { is_default: false } }
-      );
-      address.is_default = true;
+    if (req.body.is_default !== undefined) {
+      const wantsDefault = parseBoolean(req.body.is_default, address.is_default);
+      if (wantsDefault && !address.is_default) {
+        await Address.updateMany(
+          { user_id: req.user._id, _id: { $ne: address._id } },
+          { $set: { is_default: false } }
+        );
+        address.is_default = true;
+      } else if (!wantsDefault && address.is_default) {
+        const replacement = await Address.findOne({
+          user_id: req.user._id,
+          _id: { $ne: address._id },
+        }).sort({ created_at: -1 });
+
+        if (replacement) {
+          address.is_default = false;
+          replacement.is_default = true;
+          await replacement.save();
+        }
+      }
     }
 
     await address.save();
@@ -167,7 +195,6 @@ export const deleteAddress = async (req, res, next) => {
       throw new AppError("Address not found.", 404);
     }
 
-    // If the deleted address was default, promote the most recent remaining address
     if (address.is_default) {
       const nextDefault = await Address.findOne({ user_id: req.user._id }).sort({
         created_at: -1,
