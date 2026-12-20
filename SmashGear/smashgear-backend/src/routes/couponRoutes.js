@@ -1,5 +1,6 @@
 import express from "express";
 import {
+  getAvailableCoupons,
   applyCoupon,
   createCoupon,
   getAllCoupons,
@@ -20,6 +21,7 @@ const requireAdmin = (req, res, next) => {
   next();
 };
 
+router.get("/available", protect, getAvailableCoupons);
 router.post("/apply", protect, applyCoupon);
 router.get("/", protect, requireAdmin, getAllCoupons);
 router.post("/", protect, requireAdmin, createCoupon);

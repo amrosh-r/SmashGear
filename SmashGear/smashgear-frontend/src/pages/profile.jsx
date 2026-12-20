@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
 import { useAuth } from "../context/authContext";
 import "../style/pagescss/profile.css";
@@ -22,7 +22,6 @@ const emptyAddressForm = {
 const Profile = () => {
   const { refreshUser } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
   const didInitRef = useRef(false);
 
   const [profile, setProfile] = useState(null);
@@ -38,16 +37,6 @@ const Profile = () => {
 
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deletingAddr, setDeletingAddr] = useState(false);
-
-  const handleGoBack = () => {
-    if (location.state?.from) {
-      navigate(location.state.from);
-    } else if (window.history.length > 2) {
-      navigate(-1);
-    } else {
-      navigate("/");
-    }
-  };
 
   const loadProfileAndAddresses = useCallback(async () => {
     setLoading(true);
@@ -243,7 +232,7 @@ const Profile = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-obsidian text-neutral-400 px-5 lg:px-12 pt-24 pb-16 text-center font-mono text-sm">
+      <div className="min-h-screen bg-obsidian text-neutral-400 px-5 lg:px-12 pt-2 pb-16 text-center font-mono text-sm">
         LOADING PLAYER TERMINAL...
       </div>
     );
@@ -257,7 +246,7 @@ const Profile = () => {
   );
 
   return (
-    <div className="min-h-screen bg-obsidian text-white pt-24 pb-10">
+    <div className="bg-obsidian text-white pt-2 pb-10">
       <div className="profile-page max-w-[1200px] mx-auto px-5 lg:px-12 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -273,17 +262,6 @@ const Profile = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={handleGoBack}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-surface-card hover:bg-surface-high text-neutral-200 hover:text-white border border-card-border font-bold text-xs tracking-wider uppercase transition-all"
-            >
-              <span className="material-symbols-outlined text-[16px]">
-                arrow_back
-              </span>
-              <span>Back</span>
-            </button>
-
             <Link
               to="/orders"
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-surface-card hover:bg-surface-high text-neutral-200 hover:text-white border border-card-border font-bold text-xs tracking-wider uppercase transition-all"

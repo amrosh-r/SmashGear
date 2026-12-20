@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
 import { useAuth } from "../context/authContext";
-import Navbar from "../components/Navbar";
 
 const formatRupees = (val = 0) =>
   `₹${Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
@@ -250,9 +249,7 @@ const Shop = () => {
   };
 
   return (
-    <div className="min-h-screen bg-obsidian text-white pt-24 pb-16">
-      <Navbar />
-
+    <div className="bg-obsidian text-white pt-2 pb-16">
       <div className="max-w-[1440px] mx-auto px-5 lg:px-12 space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>

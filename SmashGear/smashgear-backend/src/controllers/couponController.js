@@ -19,6 +19,34 @@ export const calculateCouponDiscountPaise = (coupon, eligibleSubtotalPaise) => {
   return Math.min(Math.max(0, coupon.discount_value), eligibleSubtotalPaise);
 };
 
+// GET /api/coupons/available (Customer)
+export const getAvailableCoupons = async (req, res, next) => {
+  try {
+    const now = new Date();
+    const coupons = await Coupon.find({
+      is_active: true,
+      expires_at: { $gt: now },
+      $or: [
+        { usage_limit_total: null },
+        { usage_limit_total: { $exists: false } },
+        { $expr: { $lt: ["$used_count", "$usage_limit_total"] } },
+      ],
+    })
+      .select(
+        "code description discount_type discount_value max_discount_paise min_order_paise expires_at"
+      )
+      .sort({ min_order_paise: 1, created_at: -1 });
+
+    return res.status(200).json({
+      success: true,
+      count: coupons.length,
+      coupons,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const applyCoupon = async (req, res, next) => {
   try {
     const code = String(req.body.code || "").trim().toUpperCase();
@@ -141,7 +169,8 @@ export const createCoupon = async (req, res, next) => {
           : null,
       usage_limit_per_user: Number(req.body.usage_limit_per_user || 1),
       expires_at: req.body.expires_at,
-      is_active: req.body.is_active !== undefined ? Boolean(req.body.is_active) : true,
+      is_active:
+        req.body.is_active !== undefined ? Boolean(req.body.is_active) : true,
     });
 
     return res.status(201).json({
@@ -167,13 +196,16 @@ export const deleteCoupon = async (req, res, next) => {
   try {
     const deleted = await Coupon.findByIdAndDelete(req.params.id);
     if (!deleted) {
-      return res.status(404).json({ success: false, message: "Coupon not found." });
+      return res
+        .status(404)
+        .json({ success: false, message: "Coupon not found." });
     }
     return res.status(200).json({ success: true, message: "Coupon deleted." });
   } catch (err) {
     next(err);
   }
 };
+
 // PATCH /api/coupons/:id/status (Admin)
 export const toggleCouponStatus = async (req, res, next) => {
   try {

@@ -69,6 +69,7 @@ const Cart = () => {
   const [backendCart, setBackendCart] = useState(null);
   const [backendItems, setBackendItems] = useState([]);
   const [demoItems, setDemoItems] = useState([]);
+  const [availableCoupons, setAvailableCoupons] = useState([]);
   const [couponCode, setCouponCode] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState(() => {
     try {
@@ -116,9 +117,25 @@ const Cart = () => {
     }
   }, []);
 
+  const loadAvailableCoupons = useCallback(async () => {
+    try {
+      const { data } = await axiosClient.get("/coupons/available");
+      const root = data?.data || data || {};
+      const list = Array.isArray(root.coupons)
+        ? root.coupons
+        : Array.isArray(root)
+        ? root
+        : [];
+      setAvailableCoupons(list);
+    } catch {
+      setAvailableCoupons([]);
+    }
+  }, []);
+
   useEffect(() => {
     loadCart();
-  }, [loadCart]);
+    loadAvailableCoupons();
+  }, [loadCart, loadAvailableCoupons]);
 
   const updateBackendQty = async (itemId, quantity) => {
     setErr("");
@@ -233,12 +250,11 @@ const Cart = () => {
 
   const subtotalPaise = Math.round(subtotalRupees * 100);
 
-  const applyCoupon = async (e) => {
-    e.preventDefault();
+  const applyCouponByCode = async (rawCode) => {
     setErr("");
     setMsg("");
 
-    const code = couponCode.trim().toUpperCase();
+    const code = String(rawCode || "").trim().toUpperCase();
     if (!code) {
       setErr("Please enter a coupon code.");
       return;
@@ -268,6 +284,11 @@ const Cart = () => {
     } finally {
       setApplyingCoupon(false);
     }
+  };
+
+  const applyCoupon = async (e) => {
+    e.preventDefault();
+    await applyCouponByCode(couponCode);
   };
 
   const removeCoupon = () => {
@@ -457,22 +478,73 @@ const Cart = () => {
                 </button>
               </div>
             ) : (
-              <form onSubmit={applyCoupon} className="flex gap-2">
-                <input
-                  type="text"
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                  placeholder="COUPON CODE"
-                  className="flex-1 bg-obsidian text-white font-mono text-xs px-3.5 py-2.5 rounded-full border border-card-border uppercase"
-                />
-                <button
-                  type="submit"
-                  disabled={applyingCoupon}
-                  className="px-4 py-2.5 rounded-full bg-surface-high text-lime-bright text-xs font-bold uppercase disabled:opacity-50"
-                >
-                  {applyingCoupon ? "..." : "Apply"}
-                </button>
-              </form>
+              <div className="space-y-3">
+                <form onSubmit={applyCoupon} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={couponCode}
+                    onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                    placeholder="COUPON CODE"
+                    className="flex-1 bg-obsidian text-white font-mono text-xs px-3.5 py-2.5 rounded-full border border-card-border uppercase"
+                  />
+                  <button
+                    type="submit"
+                    disabled={applyingCoupon}
+                    className="px-4 py-2.5 rounded-full bg-surface-high text-lime-bright text-xs font-bold uppercase disabled:opacity-50"
+                  >
+                    {applyingCoupon ? "..." : "Apply"}
+                  </button>
+                </form>
+
+                {availableCoupons.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-[10px] font-mono uppercase tracking-wider text-neutral-400">
+                      Available Coupons
+                    </p>
+                    <div className="space-y-1.5">
+                      {availableCoupons.map((coupon) => {
+                        const minPaise = Number(coupon.min_order_paise || 0);
+                        const eligible = subtotalPaise >= minPaise;
+                        const discountLabel =
+                          coupon.discount_type === "PERCENTAGE"
+                            ? `${coupon.discount_value}% OFF`
+                            : `₹${Math.round(
+                                Number(coupon.discount_value || 0) / 100
+                              )} OFF`;
+
+                        return (
+                          <button
+                            key={coupon._id || coupon.code}
+                            type="button"
+                            disabled={!eligible || applyingCoupon}
+                            onClick={() => applyCouponByCode(coupon.code)}
+                            className={`w-full text-left px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 transition-colors ${
+                              eligible
+                                ? "bg-obsidian border-card-border hover:border-lime/60 text-white"
+                                : "bg-obsidian/60 border-card-border/50 text-neutral-500 cursor-not-allowed"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="font-mono font-bold text-lime-bright">
+                                {coupon.code}
+                              </span>
+                              <span className="ml-2 text-[11px] text-neutral-400">
+                                {discountLabel}
+                                {minPaise > 0
+                                  ? ` · Min ₹${Math.round(minPaise / 100)}`
+                                  : ""}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] uppercase font-bold shrink-0">
+                              {eligible ? "Apply" : "Locked"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             <div className="flex justify-between text-xs font-mono text-neutral-400">

@@ -5,6 +5,7 @@ import Product from "../models/Product.js";
 import Address from "../models/Address.js";
 import Coupon from "../models/Coupon.js";
 import CouponUsage from "../models/CouponUsage.js";
+import User from "../models/User.js";
 import { calculateCouponDiscountPaise } from "./couponController.js";
 import { AppError } from "../utils/AppError.js";
 import { streamOrderInvoicePdf } from "../utils/invoicePdf.js";
@@ -22,12 +23,12 @@ const ALLOWED_ORDER_STATUSES = [
   "CANCELLED",
 ];
 
-// Permitted forward/cancellation/return transitions
+// Strict step-by-step fulfillment transitions (no PLACED -> DELIVERED jump)
 const ALLOWED_TRANSITIONS = {
-  PLACED: ["CONFIRMED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
-  CONFIRMED: ["SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
-  SHIPPED: ["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
-  OUT_FOR_DELIVERY: ["DELIVERED", "CANCELLED"],
+  PLACED: ["CONFIRMED", "CANCELLED"],
+  CONFIRMED: ["SHIPPED", "CANCELLED"],
+  SHIPPED: ["OUT_FOR_DELIVERY"],
+  OUT_FOR_DELIVERY: ["DELIVERED"],
   DELIVERED: ["RETURNED"],
   RETURNED: [],
   CANCELLED: [],
@@ -108,6 +109,79 @@ const restoreStockOnce = async (order) => {
   );
 
   order.stock_restored = true;
+};
+
+// Idempotently release a consumed coupon when an order is cancelled
+const releaseCouponUsageOnce = async (order) => {
+  if (!order?.coupon_id) return false;
+
+  const deletedUsage = await CouponUsage.findOneAndDelete({
+    order_id: order._id,
+    coupon_id: order.coupon_id,
+  });
+
+  if (!deletedUsage) return false;
+
+  await Coupon.findOneAndUpdate(
+    { _id: order.coupon_id, used_count: { $gt: 0 } },
+    { $inc: { used_count: -1 } }
+  );
+
+  return true;
+};
+
+// Atomic/idempotent wallet refund credit for paid orders (returns & cancellations)
+const creditOrderRefundToWalletOnce = async (order, actorId = null) => {
+  const paymentStatus = String(order?.payment_status || "").toUpperCase();
+  if (!["PAID", "REFUND_PENDING"].includes(paymentStatus)) {
+    return { credited: false, amountPaise: 0 };
+  }
+
+  const refundRupees = Number(
+    order?.pricing?.total_amount ?? order?.total_amount ?? 0
+  );
+  const refundPaise = Math.max(0, Math.round(refundRupees * 100));
+  if (refundPaise <= 0) {
+    return { credited: false, amountPaise: 0 };
+  }
+
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, wallet_refunded: { $ne: true } },
+    {
+      $set: {
+        wallet_refunded: true,
+        wallet_refunded_paise: refundPaise,
+        wallet_refunded_at: new Date(),
+      },
+    },
+    { new: true }
+  );
+
+  if (!claimed) {
+    return { credited: false, amountPaise: 0 };
+  }
+
+  const ownerId =
+    typeof order.user_id === "object" && order.user_id?._id
+      ? order.user_id._id
+      : order.user_id;
+
+  await User.findByIdAndUpdate(ownerId, {
+    $inc: { wallet_balance_paise: refundPaise },
+  });
+
+  order.wallet_refunded = true;
+  order.wallet_refunded_paise = refundPaise;
+  order.payment_status = "REFUNDED";
+
+  appendHistory(
+    order,
+    "REFUNDED_TO_WALLET",
+    `₹${(refundPaise / 100).toFixed(2)} credited to customer wallet.`,
+    actorId
+  );
+
+  return { credited: true, amountPaise: refundPaise };
 };
 
 const findAuthorizedOrder = async (orderId, user, populateUser = false) => {
@@ -379,6 +453,7 @@ export const placeOrder = async (req, res, next) => {
           order_status: "CONFIRMED",
           stock_deducted: true,
           stock_restored: false,
+          wallet_refunded: false,
           notes: String(notes).trim().slice(0, 300),
           status_history: [
             {
@@ -497,7 +572,9 @@ export const downloadOrderInvoice = async (req, res, next) => {
 export const cancelOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const reason = String(req.body?.reason || "Cancelled by customer").trim();
+    const reason =
+      String(req.body?.reason || "").trim().slice(0, 250) ||
+      "Cancelled by customer";
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       throw new AppError("Invalid order ID.", 400);
@@ -525,9 +602,6 @@ export const cancelOrder = async (req, res, next) => {
 
     order.order_status = "CANCELLED";
     order.cancelled_reason = reason;
-    if (order.payment_status === "PAID") {
-      order.payment_status = "REFUND_PENDING";
-    }
 
     appendHistory(
       order,
@@ -537,11 +611,21 @@ export const cancelOrder = async (req, res, next) => {
     );
 
     await restoreStockOnce(order);
+    const couponReleased = await releaseCouponUsageOnce(order);
+    const refundResult = await creditOrderRefundToWalletOnce(
+      order,
+      req.user._id
+    );
+
     await order.save();
+
+    const parts = ["Order cancelled", "stock restored"];
+    if (couponReleased) parts.push("coupon usage released");
+    if (refundResult.credited) parts.push("refund credited to wallet");
 
     return res.status(200).json({
       success: true,
-      message: "Order cancelled and stock restored.",
+      message: `${parts.join(", ")}.`,
       order,
     });
   } catch (err) {
@@ -554,13 +638,20 @@ export const requestOrderReturn = async (req, res, next) => {
   try {
     const { id } = req.params;
     const reason = String(req.body?.reason || "").trim();
+    const type =
+      String(req.body?.type || "RETURN").toUpperCase() === "REPLACEMENT"
+        ? "REPLACEMENT"
+        : "RETURN";
+    const preferred_shoe_size = req.body?.preferred_shoe_size
+      ? String(req.body.preferred_shoe_size).trim()
+      : null;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       throw new AppError("Invalid order ID.", 400);
     }
 
     if (!reason) {
-      throw new AppError("Return reason is mandatory.", 400);
+      throw new AppError("Return/replacement reason is mandatory.", 400);
     }
 
     const order = await Order.findOne({ _id: id, user_id: req.user._id });
@@ -570,29 +661,31 @@ export const requestOrderReturn = async (req, res, next) => {
 
     if (order.order_status !== "DELIVERED") {
       throw new AppError(
-        "Return requests are only allowed for delivered orders.",
+        "Return or replacement requests are only allowed for delivered orders.",
         400
       );
     }
 
     if (order.return_request?.status && order.return_request.status !== "NONE") {
       throw new AppError(
-        `A return request is already ${order.return_request.status} for this order.`,
+        `A request is already ${order.return_request.status} for this order.`,
         400
       );
     }
 
     order.return_request = {
       status: "REQUESTED",
+      type,
       reason,
+      preferred_shoe_size,
       requested_at: new Date(),
       resolved_at: null,
     };
 
     appendHistory(
       order,
-      "RETURN_REQUESTED",
-      `Customer requested return: ${reason}`,
+      type === "REPLACEMENT" ? "REPLACEMENT_REQUESTED" : "RETURN_REQUESTED",
+      `Customer requested ${type.toLowerCase()}: ${reason}`,
       req.user._id
     );
 
@@ -600,7 +693,7 @@ export const requestOrderReturn = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: "Return request submitted.",
+      message: `${type === "REPLACEMENT" ? "Replacement" : "Return"} request submitted.`,
       order,
     });
   } catch (err) {
@@ -614,6 +707,7 @@ export const getAllOrders = async (req, res, next) => {
     const {
       status,
       payment_status,
+      include_failed = "false",
       search = "",
       sort = "-created_at",
       page = 1,
@@ -628,16 +722,26 @@ export const getAllOrders = async (req, res, next) => {
 
     if (payment_status) {
       filter.payment_status = String(payment_status).toUpperCase();
+    } else if (String(include_failed).toLowerCase() !== "true") {
+      filter.$nor = [{ payment_method: "ONLINE", payment_status: "FAILED" }];
     }
 
     if (String(search).trim()) {
       const term = String(search).trim();
-      filter.$or = [
-        { order_number: { $regex: term, $options: "i" } },
-        { "shipping_address.full_name": { $regex: term, $options: "i" } },
-        { "shipping_address.phone": { $regex: term, $options: "i" } },
-        { "items.name": { $regex: term, $options: "i" } },
-      ];
+      const searchCond = {
+        $or: [
+          { order_number: { $regex: term, $options: "i" } },
+          { "shipping_address.full_name": { $regex: term, $options: "i" } },
+          { "shipping_address.phone": { $regex: term, $options: "i" } },
+          { "items.name": { $regex: term, $options: "i" } },
+        ],
+      };
+      if (filter.$nor) {
+        filter.$and = [{ $nor: filter.$nor }, searchCond];
+        delete filter.$nor;
+      } else {
+        Object.assign(filter, searchCond);
+      }
     }
 
     const sortMap = {
@@ -712,9 +816,8 @@ export const updateOrderStatus = async (req, res, next) => {
 
         if (nextStatus === "CANCELLED") {
           await restoreStockOnce(order);
-          if (order.payment_status === "PAID") {
-            order.payment_status = "REFUND_PENDING";
-          }
+          await releaseCouponUsageOnce(order);
+          await creditOrderRefundToWalletOnce(order, req.user._id);
         }
 
         if (nextStatus === "RETURNED") {
@@ -728,10 +831,10 @@ export const updateOrderStatus = async (req, res, next) => {
             requested_at: order.return_request?.requested_at || new Date(),
             resolved_at: new Date(),
           };
-          if (order.payment_status === "PAID") {
-            order.payment_status = "REFUND_PENDING";
-          }
           await restoreStockOnce(order);
+          if (order.return_request?.type !== "REPLACEMENT") {
+            await creditOrderRefundToWalletOnce(order, req.user._id);
+          }
         }
 
         order.order_status = nextStatus;
@@ -796,6 +899,7 @@ export const reviewReturnRequest = async (req, res, next) => {
     }
 
     const currentReturnStatus = order.return_request?.status || "NONE";
+    const reqType = String(order.return_request?.type || "RETURN").toUpperCase();
 
     if (action === "APPROVE") {
       if (currentReturnStatus !== "REQUESTED") {
@@ -803,11 +907,10 @@ export const reviewReturnRequest = async (req, res, next) => {
       }
       order.return_request.status = "APPROVED";
       order.return_request.resolved_at = new Date();
-      // സ്റ്റോക്ക് ഇപ്പോൾ കൂട്ടുന്നില്ല—സാധനം കയ്യിൽ കിട്ടിയാൽ COMPLETE/RETURNED ആക്കുമ്പോൾ കൂട്ടും
       appendHistory(
         order,
-        "RETURN_APPROVED",
-        "Return request approved. Awaiting returned item receipt.",
+        reqType === "REPLACEMENT" ? "REPLACEMENT_APPROVED" : "RETURN_APPROVED",
+        `${reqType} request approved. Awaiting returned item receipt.`,
         req.user._id
       );
     } else if (action === "REJECT") {
@@ -818,8 +921,8 @@ export const reviewReturnRequest = async (req, res, next) => {
       order.return_request.resolved_at = new Date();
       appendHistory(
         order,
-        "RETURN_REJECTED",
-        "Return request rejected.",
+        reqType === "REPLACEMENT" ? "REPLACEMENT_REJECTED" : "RETURN_REJECTED",
+        `${reqType} request rejected.`,
         req.user._id
       );
     } else if (action === "COMPLETE") {
@@ -832,14 +935,18 @@ export const reviewReturnRequest = async (req, res, next) => {
       order.return_request.status = "COMPLETED";
       order.return_request.resolved_at = new Date();
       order.order_status = "RETURNED";
-      if (order.payment_status === "PAID") {
-        order.payment_status = "REFUND_PENDING";
-      }
       await restoreStockOnce(order);
+
+      if (reqType !== "REPLACEMENT") {
+        await creditOrderRefundToWalletOnce(order, req.user._id);
+      }
+
       appendHistory(
         order,
         "RETURNED",
-        "Returned item received, marked as RETURNED, and stock restored.",
+        reqType === "REPLACEMENT"
+          ? "Replacement completed and original item received."
+          : "Returned item received, marked as RETURNED, stock restored, and wallet refunded.",
         req.user._id
       );
     }
@@ -848,7 +955,7 @@ export const reviewReturnRequest = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: `Return ${order.return_request.status.toLowerCase()}.`,
+      message: `${reqType} ${order.return_request.status.toLowerCase()}.`,
       order,
     });
   } catch (err) {

@@ -6,6 +6,18 @@ const notifyBagUpdated = () => {
   window.dispatchEvent(new Event("smashgear:bag-updated"));
 };
 
+const notifyWishlistUpdated = () => {
+  window.dispatchEvent(new Event("smashgear:wishlist-updated"));
+};
+
+const toText = (val, fallback = "") => {
+  if (typeof val === "string" || typeof val === "number") return String(val);
+  if (val && typeof val === "object") {
+    return String(val.name || val.title || val.slug || fallback);
+  }
+  return fallback;
+};
+
 const formatRupees = (val = 0) =>
   `₹${Number(val || 0).toLocaleString("en-IN", {
     minimumFractionDigits: 2,
@@ -47,6 +59,11 @@ const resolveAvailableSizes = (product, item) => {
     return item.sizes;
   }
   return [];
+};
+
+const getProductId = (item, fallback = "") => {
+  const product = item?.product_id || item?.product || item;
+  return String(product?._id || product?.id || fallback);
 };
 
 const Wishlist = () => {
@@ -97,17 +114,16 @@ const Wishlist = () => {
   };
 
   const handleRemove = async (productId) => {
+    const targetId = String(productId);
     setError("");
     setNotice("");
-    setBusyId(productId);
+    setBusyId(targetId);
     try {
-      await axiosClient.delete(`/wishlist/${productId}`);
+      await axiosClient.delete(`/wishlist/${targetId}`);
       setItems((prev) =>
-        prev.filter((it) => {
-          const p = it.product_id || it.product || it;
-          return (p._id || p.id) !== productId;
-        })
+        prev.filter((it) => getProductId(it) !== targetId)
       );
+      notifyWishlistUpdated();
       setNotice("Removed from wishlist.");
     } catch (err) {
       setError(
@@ -120,7 +136,8 @@ const Wishlist = () => {
 
   const handleMoveToCart = async (item) => {
     const product = item.product_id || item.product || item;
-    const productId = product._id || product.id;
+    const productId = String(product._id || product.id || "");
+    const productName = toText(product.name, "this item");
     const sizes = resolveAvailableSizes(product, item);
     const chosenSize = selectedSizes[productId] || item.shoe_size || "";
 
@@ -129,7 +146,7 @@ const Wishlist = () => {
 
     if (sizes.length > 0 && !chosenSize) {
       setError(
-        `Please select a size for ${product.name || "this item"} before adding to bag.`
+        `Please select a size for ${productName} before adding to bag.`
       );
       return;
     }
@@ -142,11 +159,21 @@ const Wishlist = () => {
         ...(chosenSize ? { shoe_size: chosenSize } : {}),
       });
 
+      // Remove from backend wishlist if it wasn't already removed by /cart/items
+      try {
+        await axiosClient.delete(`/wishlist/${productId}`);
+      } catch {
+        // Ignore if backend already cleared it on cart add
+      }
+
+      setItems((prev) =>
+        prev.filter((it) => getProductId(it) !== productId)
+      );
+
       notifyBagUpdated();
+      notifyWishlistUpdated();
       setNotice(
-        `${product.name || "Item"}${
-          chosenSize ? ` (Size: ${chosenSize})` : ""
-        } added to bag.`
+        `${productName}${chosenSize ? ` (Size: ${chosenSize})` : ""} moved to bag.`
       );
     } catch (err) {
       setError(err.response?.data?.message || "Could not add item to bag.");
@@ -203,7 +230,9 @@ const Wishlist = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {items.map((item, idx) => {
             const product = item.product_id || item.product || item;
-            const productId = product._id || product.id || `wish-${idx}`;
+            const productId = String(product._id || product.id || `wish-${idx}`);
+            const productName = toText(product.name, "Court Gear");
+            const brandName = toText(product.brand, "");
             const image = product.image || product.images?.[0] || "";
             const price = resolveProductPrice(product);
             const sizes = resolveAvailableSizes(product, item);
@@ -223,7 +252,7 @@ const Wishlist = () => {
                   {image ? (
                     <img
                       src={image}
-                      alt={product.name || "Court Gear"}
+                      alt={productName}
                       className="w-20 h-20 rounded-xl object-cover bg-obsidian border border-card-border shrink-0"
                     />
                   ) : (
@@ -237,11 +266,11 @@ const Wishlist = () => {
                       to={`/products/${productId}`}
                       className="font-bold text-white hover:text-lime-bright line-clamp-2"
                     >
-                      {product.name || "Court Gear"}
+                      {productName}
                     </Link>
-                    {product.brand && (
+                    {brandName && (
                       <p className="text-[11px] font-mono text-neutral-400 mt-0.5 uppercase">
-                        {product.brand}
+                        {brandName}
                       </p>
                     )}
                     <p className="text-sm font-mono font-extrabold text-lime-bright mt-1.5">

@@ -46,6 +46,15 @@ const resolveOrderTotal = (order) => {
   return 0;
 };
 
+const CANCEL_REASONS = [
+  "Ordered by mistake",
+  "Found a better price",
+  "Need to change delivery address",
+  "Need to change size / specs",
+  "Taking too long to ship",
+  "Other",
+];
+
 const STATUS_FILTERS = [
   { key: "", label: "All" },
   { key: "PLACED", label: "Placed" },
@@ -107,11 +116,16 @@ const OrderTimeline = ({ order }) => {
   }
 
   if (status === "RETURNED") {
+    const reqType = String(order?.return_request?.type || "RETURN").toUpperCase();
     return (
       <div className="px-4 py-3 rounded-xl bg-amber-950/40 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2.5 text-amber-200 font-semibold">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-          <span>Order Returned &amp; Refund Processing</span>
+          <span>
+            {reqType === "REPLACEMENT"
+              ? "Order Replacement Completed"
+              : "Order Returned & Refund Credited"}
+          </span>
         </div>
         {getStepDate("RETURNED") && (
           <span className="font-mono text-[11px] text-amber-300/80">
@@ -189,10 +203,13 @@ const Orders = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [cancellingId, setCancellingId] = useState("");
   const [downloadingId, setDownloadingId] = useState("");
 
-  // Debounce search so typing doesn't spam GET /orders/my
+  const [cancelTargetOrder, setCancelTargetOrder] = useState(null);
+  const [cancelReasonType, setCancelReasonType] = useState(CANCEL_REASONS[0]);
+  const [cancelCustomReason, setCancelCustomReason] = useState("");
+  const [cancellingId, setCancellingId] = useState("");
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
@@ -229,13 +246,37 @@ const Orders = () => {
     loadMyOrders();
   }, [loadMyOrders]);
 
-  const handleCancelOrder = async (orderId) => {
+  const openCancelModal = (order) => {
+    setCancelTargetOrder(order);
+    setCancelReasonType(CANCEL_REASONS[0]);
+    setCancelCustomReason("");
+    setError("");
+  };
+
+  const handleConfirmCancel = async (e) => {
+    e.preventDefault();
+    if (!cancelTargetOrder?._id) return;
+
+    const finalReason =
+      cancelReasonType === "Other"
+        ? cancelCustomReason.trim()
+        : cancelReasonType;
+
+    if (!finalReason) {
+      setError("Please enter a reason for cancellation.");
+      return;
+    }
+
     setError("");
     setNotice("");
-    setCancellingId(orderId);
+    setCancellingId(cancelTargetOrder._id);
     try {
-      await axiosClient.patch(`/orders/${orderId}/cancel`);
-      setNotice("Order cancelled successfully.");
+      const { data } = await axiosClient.patch(
+        `/orders/${cancelTargetOrder._id}/cancel`,
+        { reason: finalReason }
+      );
+      setNotice(data?.message || "Order cancelled successfully.");
+      setCancelTargetOrder(null);
       await loadMyOrders();
     } catch (err) {
       setError(err.response?.data?.message || "Could not cancel order.");
@@ -414,6 +455,8 @@ const Orders = () => {
                 order.payment_method || "COD"
               ).toUpperCase();
               const canCancel = status === "PLACED" || status === "CONFIRMED";
+              const isInTransit =
+                status === "SHIPPED" || status === "OUT_FOR_DELIVERY";
               const isDownloading = downloadingId === order._id;
 
               const totalVal = resolveOrderTotal(order);
@@ -473,7 +516,6 @@ const Orders = () => {
                     </div>
                   </div>
 
-                  {/* Inline Order Fulfillment Timeline */}
                   <OrderTimeline order={order} />
 
                   {items.length > 0 && (
@@ -532,13 +574,27 @@ const Orders = () => {
 
                   <OrderReturnBox order={order} onUpdated={loadMyOrders} />
 
-                  {canCancel && (
-                    <div className="flex justify-end pt-1">
+                  {(canCancel || isInTransit) && (
+                    <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                      {isInTransit && (
+                        <span className="text-[11px] font-mono text-neutral-400">
+                          Cannot cancel after order is shipped
+                        </span>
+                      )}
                       <button
                         type="button"
-                        disabled={cancellingId === order._id}
-                        onClick={() => handleCancelOrder(order._id)}
-                        className="px-4 py-1.5 rounded-full bg-red-950/60 hover:bg-red-900/70 border border-red-500/40 text-red-200 text-xs font-bold uppercase tracking-wider disabled:opacity-50"
+                        disabled={!canCancel || cancellingId === order._id}
+                        onClick={() => canCancel && openCancelModal(order)}
+                        className={`px-4 py-1.5 rounded-full border text-xs font-bold uppercase tracking-wider ${
+                          canCancel
+                            ? "bg-red-950/60 hover:bg-red-900/70 border-red-500/40 text-red-200"
+                            : "bg-surface-high/60 border-card-border text-neutral-500 cursor-not-allowed"
+                        } disabled:opacity-60`}
+                        title={
+                          isInTransit
+                            ? "Cancellation is only allowed before the order is shipped."
+                            : "Cancel this order"
+                        }
                       >
                         {cancellingId === order._id
                           ? "Cancelling..."
@@ -552,6 +608,98 @@ const Orders = () => {
           </div>
         )}
       </div>
+
+      {/* Cancel Reason Confirmation Modal */}
+      {cancelTargetOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm px-4"
+          onClick={() => !cancellingId && setCancelTargetOrder(null)}
+        >
+          <form
+            onSubmit={handleConfirmCancel}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-surface-card border border-card-border p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-mono uppercase tracking-widest text-red-300">
+                  Order {cancelTargetOrder.order_number || cancelTargetOrder._id}
+                </p>
+                <h3 className="text-lg font-extrabold text-white mt-0.5">
+                  Cancel this order?
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(cancellingId)}
+                onClick={() => setCancelTargetOrder(null)}
+                className="text-xs text-neutral-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-xs text-neutral-300 leading-relaxed">
+              {String(cancelTargetOrder.payment_status || "").toUpperCase() ===
+              "PAID"
+                ? "Your paid amount will be credited to your Court Wallet once cancelled."
+                : "This will cancel your order and restore item stock."}
+            </p>
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 mb-1.5">
+                Reason for Cancellation
+              </label>
+              <select
+                value={cancelReasonType}
+                onChange={(e) => setCancelReasonType(e.target.value)}
+                className="w-full bg-obsidian text-white text-xs px-3.5 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime"
+              >
+                {CANCEL_REASONS.map((reason) => (
+                  <option key={reason} value={reason}>
+                    {reason}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {cancelReasonType === "Other" && (
+              <div>
+                <label className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 mb-1.5">
+                  Tell us more
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={250}
+                  value={cancelCustomReason}
+                  onChange={(e) => setCancelCustomReason(e.target.value)}
+                  placeholder="Write your cancellation reason..."
+                  className="w-full bg-obsidian text-white text-xs p-3 rounded-xl border border-card-border focus:outline-none focus:border-lime"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(cancellingId)}
+                onClick={() => setCancelTargetOrder(null)}
+                className="px-4 py-2 rounded-full bg-surface-high text-neutral-300 text-xs font-bold uppercase"
+              >
+                Keep Order
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(cancellingId)}
+                className="px-5 py-2 rounded-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-extrabold text-xs uppercase"
+              >
+                {cancellingId ? "Cancelling..." : "Confirm Cancel"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
