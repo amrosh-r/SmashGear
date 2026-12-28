@@ -93,6 +93,11 @@ const OrdersAdmin = () => {
   const [busyOrderId, setBusyOrderId] = useState("");
   const [downloadingId, setDownloadingId] = useState("");
 
+  const [trackingOrder, setTrackingOrder] = useState(null);
+  const [carrierInput, setCarrierInput] = useState("");
+  const [trackingNumberInput, setTrackingNumberInput] = useState("");
+  const [savingTracking, setSavingTracking] = useState(false);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       const next = searchInput.trim();
@@ -161,6 +166,44 @@ const OrdersAdmin = () => {
     setPage(1);
     setDebouncedSearch(next);
     loadOrders(next);
+  };
+
+  const openTrackingModal = (order) => {
+    setTrackingOrder(order);
+    setCarrierInput(order?.tracking?.carrier || "Delhivery");
+    setTrackingNumberInput(order?.tracking?.tracking_number || "");
+    setError("");
+  };
+
+  const handleSaveTracking = async (e) => {
+    e.preventDefault();
+    if (!trackingOrder?._id) return;
+
+    const cleanTracking = trackingNumberInput.trim().toUpperCase();
+    if (!cleanTracking) {
+      setError("Tracking number is required.");
+      return;
+    }
+
+    setSavingTracking(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await axiosClient.patch(
+        `/orders/${trackingOrder._id}/tracking`,
+        {
+          carrier: carrierInput.trim(),
+          tracking_number: cleanTracking,
+        }
+      );
+      setNotice(data?.message || "Tracking details saved.");
+      setTrackingOrder(null);
+      await loadOrders();
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to save tracking.");
+    } finally {
+      setSavingTracking(false);
+    }
   };
 
   const handleStatusChange = async (orderId, nextStatus) => {
@@ -252,7 +295,6 @@ const OrdersAdmin = () => {
 
   return (
     <div className="max-w-[1280px] mx-auto space-y-6 text-white pb-12">
-      {/* Header + Search Bar (matches Products console) */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-lime-bright">
@@ -263,7 +305,10 @@ const OrdersAdmin = () => {
           </h1>
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2.5 w-full sm:w-auto">
+        <form
+          onSubmit={handleSearchSubmit}
+          className="flex items-center gap-2.5 w-full sm:w-auto"
+        >
           <input
             type="text"
             value={searchInput}
@@ -280,7 +325,6 @@ const OrdersAdmin = () => {
         </form>
       </div>
 
-      {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -378,9 +422,8 @@ const OrdersAdmin = () => {
         </div>
       )}
 
-      {/* Orders Table Card (matches Product table) */}
       <div className="rounded-2xl bg-surface-card border border-card-border overflow-hidden">
-        <div className="hidden lg:grid grid-cols-[1.6fr_1.1fr_0.8fr_0.75fr_0.95fr_1.35fr] gap-4 px-6 py-3.5 border-b border-card-border text-[11px] font-mono uppercase tracking-wider text-neutral-400">
+        <div className="hidden lg:grid grid-cols-[1.6fr_1.1fr_0.8fr_0.75fr_0.95fr_1.5fr] gap-4 px-6 py-3.5 border-b border-card-border text-[11px] font-mono uppercase tracking-wider text-neutral-400">
           <div>Order &amp; Items</div>
           <div>Customer</div>
           <div>Payment</div>
@@ -412,9 +455,16 @@ const OrdersAdmin = () => {
               ).toUpperCase();
               const isPaymentFailed =
                 paymentMethod === "ONLINE" && paymentStatus === "FAILED";
+              const returnReq = order.return_request || {};
+              const returnStatus = returnReq.status || "NONE";
+              const requestType = String(returnReq.type || "RETURN").toUpperCase();
+              const isReplacementReturn =
+                status === "RETURNED" && requestType === "REPLACEMENT";
+
               const canRefundWallet =
                 paymentMethod === "ONLINE" &&
                 ["CANCELLED", "RETURNED"].includes(status) &&
+                !isReplacementReturn &&
                 ["PAID", "REFUND_PENDING"].includes(paymentStatus) &&
                 !order.wallet_refunded;
 
@@ -426,20 +476,18 @@ const OrdersAdmin = () => {
               const isBusy = busyOrderId === order._id;
               const isDownloading = downloadingId === order._id;
               const isTerminal = status === "CANCELLED" || status === "RETURNED";
-              const returnReq = order.return_request || {};
-              const returnStatus = returnReq.status || "NONE";
-              const requestType = String(returnReq.type || "RETURN").toUpperCase();
               const badgeClass =
                 STATUS_BADGE_CLASSES[status] ||
                 "bg-surface-high border-card-border text-neutral-200";
+              const trackingNo = order?.tracking?.tracking_number || "";
+              const carrierName = order?.tracking?.carrier || "";
 
               return (
                 <div
                   key={order._id}
                   className="px-5 lg:px-6 py-4 space-y-3 hover:bg-obsidian/45 transition-colors"
                 >
-                  <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1.1fr_0.8fr_0.75fr_0.95fr_1.35fr] gap-3 lg:gap-4 items-center">
-                    {/* Order & Items */}
+                  <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1.1fr_0.8fr_0.75fr_0.95fr_1.5fr] gap-3 lg:gap-4 items-center">
                     <div className="flex items-center gap-3.5 min-w-0">
                       {thumb ? (
                         <img
@@ -465,10 +513,15 @@ const OrdersAdmin = () => {
                               }`
                             : "No items"}
                         </div>
+                        {trackingNo && (
+                          <div className="font-mono text-[10px] text-lime-bright/90 truncate mt-0.5">
+                            {carrierName ? `${carrierName}: ` : ""}
+                            {trackingNo}
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    {/* Customer */}
                     <div className="text-xs min-w-0">
                       <div className="font-semibold text-white truncate">
                         {addr.full_name || customer.full_name || "Customer"}
@@ -478,7 +531,6 @@ const OrdersAdmin = () => {
                       </div>
                     </div>
 
-                    {/* Payment */}
                     <div className="text-xs">
                       <div className="font-mono text-neutral-200">
                         {paymentMethod}
@@ -488,12 +540,10 @@ const OrdersAdmin = () => {
                       </div>
                     </div>
 
-                    {/* Total */}
                     <div className="font-mono text-sm font-extrabold text-white">
                       {formatRupees(resolveOrderTotal(order))}
                     </div>
 
-                    {/* Status */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <select
                         aria-label="Order status"
@@ -521,8 +571,14 @@ const OrdersAdmin = () => {
                       )}
                     </div>
 
-                    {/* Actions */}
                     <div className="flex flex-wrap items-center lg:justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openTrackingModal(order)}
+                        className="px-3 py-1.5 rounded-lg bg-obsidian hover:bg-surface-high border border-card-border text-xs font-semibold text-lime-bright"
+                      >
+                        {trackingNo ? "Edit Tracking" : "Tracking"}
+                      </button>
                       {canRefundWallet && (
                         <button
                           type="button"
@@ -544,7 +600,6 @@ const OrdersAdmin = () => {
                     </div>
                   </div>
 
-                  {/* Return / Replacement Review Strip */}
                   {!isPaymentFailed && returnStatus === "REQUESTED" && (
                     <div className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="text-amber-200">
@@ -598,7 +653,6 @@ const OrdersAdmin = () => {
         )}
       </div>
 
-      {/* Pagination */}
       {totalOrders > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-4 text-xs font-mono text-neutral-400">
           <div>
@@ -645,6 +699,75 @@ const OrdersAdmin = () => {
               Next →
             </button>
           </div>
+        </div>
+      )}
+
+      {trackingOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm px-4"
+          onClick={() => !savingTracking && setTrackingOrder(null)}
+        >
+          <form
+            onSubmit={handleSaveTracking}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-surface-card border border-card-border p-6 space-y-4"
+          >
+            <div>
+              <p className="text-[10px] font-mono uppercase tracking-widest text-lime-bright">
+                {trackingOrder.order_number || trackingOrder._id}
+              </p>
+              <h3 className="text-lg font-extrabold text-white mt-0.5">
+                Shipment Tracking
+              </h3>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 mb-1">
+                Courier Partner
+              </label>
+              <input
+                type="text"
+                value={carrierInput}
+                onChange={(e) => setCarrierInput(e.target.value)}
+                placeholder="e.g. Delhivery, BlueDart, India Post"
+                className="w-full bg-obsidian text-white text-xs px-3.5 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 mb-1">
+                Tracking Number
+              </label>
+              <input
+                type="text"
+                required
+                value={trackingNumberInput}
+                onChange={(e) =>
+                  setTrackingNumberInput(e.target.value.toUpperCase())
+                }
+                placeholder="e.g. SGTRK984721IN"
+                className="w-full bg-obsidian text-white font-mono text-xs px-3.5 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime uppercase"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingTracking}
+                onClick={() => setTrackingOrder(null)}
+                className="px-4 py-2 rounded-xl bg-surface-high text-neutral-300 text-xs font-bold uppercase"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingTracking}
+                className="px-5 py-2 rounded-xl bg-lime hover:bg-lime-bright text-on-lime font-extrabold text-xs uppercase disabled:opacity-50"
+              >
+                {savingTracking ? "Saving..." : "Save Tracking"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

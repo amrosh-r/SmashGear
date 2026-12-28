@@ -876,6 +876,95 @@ export const updateOrderStatus = async (req, res, next) => {
   }
 };
 
+// PATCH /api/orders/:id/tracking (Admin)
+export const updateOrderTracking = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError("Invalid order ID.", 400);
+    }
+
+    const carrier = String(req.body?.carrier || "").trim();
+    const trackingNumber = String(req.body?.tracking_number || "")
+      .trim()
+      .toUpperCase();
+
+    if (!trackingNumber) {
+      throw new AppError("Tracking number is required.", 400);
+    }
+
+    const order = await Order.findById(id);
+    if (!order) {
+      throw new AppError("Order not found.", 404);
+    }
+
+    order.tracking = {
+      carrier,
+      tracking_number: trackingNumber,
+      updated_at: new Date(),
+    };
+
+    appendHistory(
+      order,
+      order.order_status,
+      `Tracking updated: ${carrier ? `${carrier} · ` : ""}${trackingNumber}`,
+      req.user._id
+    );
+
+    await order.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Tracking details updated.",
+      order,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PATCH /api/orders/:id/refund-wallet (Admin)
+export const refundOrderToWallet = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError("Invalid order ID.", 400);
+    }
+
+    const order = await Order.findById(id);
+    if (!order) {
+      throw new AppError("Order not found.", 404);
+    }
+
+    if (!["CANCELLED", "RETURNED"].includes(order.order_status)) {
+      throw new AppError(
+        "Wallet refund is only allowed for CANCELLED or RETURNED orders.",
+        400
+      );
+    }
+
+    if (order.order_status === "RETURNED" && order.return_request?.type === "REPLACEMENT") {
+      throw new AppError(
+        "Replacement orders are not eligible for wallet refund.",
+        400
+      );
+    }
+
+    const result = await creditOrderRefundToWalletOnce(order, req.user._id);
+    await order.save();
+
+    return res.status(200).json({
+      success: true,
+      message: result.credited
+        ? "Refund credited to customer Court Wallet."
+        : "Wallet refund already processed or not applicable.",
+      order,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 // PATCH /api/orders/:id/return-review (Admin)
 export const reviewReturnRequest = async (req, res, next) => {
   try {

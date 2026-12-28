@@ -461,6 +461,8 @@ const Orders = () => {
 
               const totalVal = resolveOrderTotal(order);
               const items = Array.isArray(order.items) ? order.items : [];
+              const trackingNo = order?.tracking?.tracking_number || "";
+              const carrierName = order?.tracking?.carrier || "";
 
               return (
                 <div
@@ -517,6 +519,32 @@ const Orders = () => {
                   </div>
 
                   <OrderTimeline order={order} />
+
+                  {trackingNo && (
+                    <div className="px-4 py-2.5 rounded-xl bg-obsidian border border-card-border/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="font-mono text-neutral-300">
+                        <span className="text-neutral-400">TRACKING:</span>{" "}
+                        <span className="text-lime-bright font-bold">
+                          {trackingNo}
+                        </span>
+                        {carrierName && (
+                          <span className="ml-2 text-neutral-400">
+                            ({carrierName})
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(trackingNo);
+                          setNotice("Tracking number copied.");
+                        }}
+                        className="px-3 py-1 rounded-full bg-surface-high border border-card-border text-[11px] font-mono text-neutral-200 hover:text-lime-bright"
+                      >
+                        Copy ID
+                      </button>
+                    </div>
+                  )}
 
                   {items.length > 0 && (
                     <div className="space-y-2">

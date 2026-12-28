@@ -152,6 +152,11 @@ const orderSchema = new mongoose.Schema(
       requested_at: { type: Date, default: null },
       resolved_at: { type: Date, default: null },
     },
+    tracking: {
+      carrier: { type: String, trim: true, default: "" },
+      tracking_number: { type: String, trim: true, default: "" },
+      updated_at: { type: Date, default: null },
+    },
     status_history: {
       type: [statusHistorySchema],
       default: [],
