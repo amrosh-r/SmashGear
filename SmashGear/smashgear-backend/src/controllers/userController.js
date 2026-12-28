@@ -10,6 +10,7 @@ const formatUserProfile = (user) => ({
   email: user.email,
   phone: user.phone || "",
   profile_image_url: user.profile_image_url || "",
+  wallet_balance_paise: Number(user.wallet_balance_paise ?? 0),
   role: user.role,
   is_verified: user.is_verified,
   is_blocked: Boolean(user.is_blocked),

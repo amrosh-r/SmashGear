@@ -1,38 +1,29 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { Link } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
 
 const PAGE_SIZE = 20;
 
-const formatRupees = (val = 0) =>
-  `₹${Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+const STEPS = [
+  { key: "PLACED", label: "Placed" },
+  { key: "CONFIRMED", label: "Confirmed" },
+  { key: "SHIPPED", label: "Shipped" },
+  { key: "OUT_FOR_DELIVERY", label: "Out for Delivery" },
+  { key: "DELIVERED", label: "Delivered" },
+];
 
-const parseBlobErrorMessage = async (error, fallback) => {
-  const data = error?.response?.data;
-  if (data instanceof Blob) {
-    try {
-      const text = await data.text();
-      const parsed = JSON.parse(text);
-      return parsed?.message || text || fallback;
-    } catch {
-      return fallback;
-    }
-  }
-  return data?.message || error?.message || fallback;
+const STEP_INDEX = {
+  PLACED: 0,
+  CONFIRMED: 1,
+  SHIPPED: 2,
+  OUT_FOR_DELIVERY: 3,
+  DELIVERED: 4,
 };
 
-const resolveOrderTotal = (order) => {
-  if (typeof order?.pricing?.total_amount === "number") {
-    return order.pricing.total_amount;
-  }
-  if (typeof order?.total_amount === "number") return order.total_amount;
-  if (typeof order?.total_amount_paise === "number") {
-    return order.total_amount_paise / 100;
-  }
-  return 0;
-};
+const COURIERS = ["Delhivery", "BlueDart", "DTDC", "India Post", "Ekart"];
 
-const STATUS_FILTERS = [
-  { key: "", label: "All Statuses" },
+const STATUS_TABS = [
+  { key: "", label: "All" },
   { key: "PLACED", label: "Placed" },
   { key: "CONFIRMED", label: "Confirmed" },
   { key: "SHIPPED", label: "Shipped" },
@@ -43,13 +34,13 @@ const STATUS_FILTERS = [
 ];
 
 const SORT_OPTIONS = [
-  { value: "-created_at", label: "Newest First" },
-  { value: "created_at", label: "Oldest First" },
-  { value: "-total_amount", label: "Amount: High → Low" },
-  { value: "total_amount", label: "Amount: Low → High" },
+  { value: "-created_at", label: "Newest first" },
+  { value: "created_at", label: "Oldest first" },
+  { value: "-total_amount", label: "Value: High → Low" },
+  { value: "total_amount", label: "Value: Low → High" },
 ];
 
-const ALLOWED_NEXT_STATUSES = {
+const ALLOWED_NEXT = {
   PLACED: ["PLACED", "CONFIRMED", "CANCELLED"],
   CONFIRMED: ["CONFIRMED", "SHIPPED", "CANCELLED"],
   SHIPPED: ["SHIPPED", "OUT_FOR_DELIVERY"],
@@ -59,22 +50,141 @@ const ALLOWED_NEXT_STATUSES = {
   CANCELLED: ["CANCELLED"],
 };
 
-const STATUS_BADGE_CLASSES = {
-  DELIVERED: "bg-lime/15 border-lime/40 text-lime-bright",
-  RETURNED: "bg-amber-500/15 border-amber-400/35 text-amber-200",
-  CANCELLED: "bg-red-950/75 border-red-500/40 text-red-200",
-  SHIPPED: "bg-sky-500/15 border-sky-400/35 text-sky-200",
-  OUT_FOR_DELIVERY: "bg-indigo-500/15 border-indigo-400/35 text-indigo-200",
-  CONFIRMED: "bg-emerald-500/15 border-emerald-400/35 text-emerald-200",
-  PLACED: "bg-surface-high border-card-border text-neutral-200",
+const formatRupees = (val = 0) =>
+  `₹${Number(val || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+
+const formatShortDate = (d) => {
+  if (!d) return "";
+  const dt = new Date(d);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
 };
 
-const buildPageNumbers = (currentPage, totalPages) => {
-  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
-  const pages = new Set([1, totalPages, currentPage - 1, currentPage, currentPage + 1]);
-  return Array.from(pages)
-    .filter((p) => p >= 1 && p <= totalPages)
-    .sort((a, b) => a - b);
+const generateAwbCode = (carrier = "SGX") => {
+  const prefix =
+    String(carrier || "SGX")
+      .replace(/[^A-Za-z]/g, "")
+      .slice(0, 3)
+      .toUpperCase() || "SGX";
+  const stamp = new Date().toISOString().slice(2, 10).replace(/-/g, "");
+  const rand = Math.floor(100000 + Math.random() * 900000);
+  return `${prefix}${stamp}${rand}IN`;
+};
+
+const parseBlobErrorMessage = async (error, fallback) => {
+  const data = error?.response?.data;
+  if (data instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await data.text());
+      return parsed?.message || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return data?.message || error?.message || fallback;
+};
+
+const resolveOrderTotal = (order) => {
+  if (typeof order?.pricing?.total_amount === "number") return order.pricing.total_amount;
+  if (typeof order?.total_amount === "number") return order.total_amount;
+  if (typeof order?.total_amount_paise === "number") return order.total_amount_paise / 100;
+  return 0;
+};
+
+const OrderProgressLine = ({ order }) => {
+  const status = String(order.order_status || "PLACED").toUpperCase();
+
+  if (status === "CANCELLED") {
+    return (
+      <div className="rounded-xl bg-rose-950/35 border border-rose-500/30 px-4 py-3 flex items-center justify-between text-xs">
+        <span className="font-semibold text-rose-200">Order Cancelled</span>
+        <span className="font-mono text-[11px] text-rose-300/80">
+          {order.cancelled_reason || "Fulfillment stopped"}
+        </span>
+      </div>
+    );
+  }
+
+  if (status === "RETURNED") {
+    const req = order.return_request || {};
+    const isReplacement = String(req.type || "").toUpperCase() === "REPLACEMENT";
+    const refunded =
+      Boolean(order.wallet_refunded) ||
+      String(order.payment_status || "").toUpperCase() === "REFUNDED";
+
+    return (
+      <div className="rounded-xl bg-amber-950/30 border border-amber-500/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 font-semibold text-amber-200">
+          <span className="w-2 h-2 rounded-full bg-amber-400" />
+          <span>
+            {isReplacement
+              ? "Replacement Completed"
+              : refunded
+              ? "Returned & Wallet Refunded"
+              : "Order Returned"}
+          </span>
+        </div>
+        <span className="font-mono text-[11px] text-amber-300/85">
+          {formatShortDate(req.resolved_at || order.updated_at) || "Completed"}
+        </span>
+      </div>
+    );
+  }
+
+  const currentIdx = STEP_INDEX[status] ?? 0;
+  const historyMap = {};
+  for (const h of order.status_history || []) {
+    if (h?.status && !historyMap[h.status]) {
+      historyMap[h.status] = h.changed_at;
+    }
+  }
+
+  return (
+    <div className="rounded-xl bg-obsidian/80 border border-card-border/80 px-4 py-3.5">
+      <div className="relative flex items-center justify-between">
+        <div className="absolute left-3 right-3 top-3 h-[2px] bg-white/10" />
+        <div
+          className="absolute left-3 top-3 h-[2px] bg-lime transition-all"
+          style={{
+            width: `${Math.min(
+              100,
+              Math.max(0, (currentIdx / (STEPS.length - 1)) * 100)
+            )}%`,
+          }}
+        />
+        {STEPS.map((st, idx) => {
+          const done = idx <= currentIdx;
+          const active = idx === currentIdx && status !== "DELIVERED";
+          const stamp =
+            historyMap[st.key] || (st.key === "PLACED" ? order.created_at : null);
+
+          return (
+            <div key={st.key} className="relative z-10 flex flex-col items-center gap-1.5">
+              <div
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold border ${
+                  done
+                    ? "bg-lime text-on-lime border-lime"
+                    : "bg-surface-card text-neutral-500 border-card-border"
+                } ${active ? "ring-2 ring-lime/40" : ""}`}
+              >
+                {idx < currentIdx || status === "DELIVERED" ? "✓" : idx + 1}
+              </div>
+              <span
+                className={`text-[10px] font-medium whitespace-nowrap ${
+                  done ? "text-white" : "text-neutral-500"
+                }`}
+              >
+                {st.label}
+              </span>
+              <span className="text-[9px] font-mono text-neutral-500 h-3">
+                {done ? formatShortDate(stamp) : ""}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 };
 
 const OrdersAdmin = () => {
@@ -90,115 +200,106 @@ const OrdersAdmin = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busyOrderId, setBusyOrderId] = useState("");
+  const [busyId, setBusyId] = useState("");
   const [downloadingId, setDownloadingId] = useState("");
 
-  const [trackingOrder, setTrackingOrder] = useState(null);
-  const [carrierInput, setCarrierInput] = useState("");
-  const [trackingNumberInput, setTrackingNumberInput] = useState("");
+  const [drawerOrderId, setDrawerOrderId] = useState(null);
+  const [carrierInput, setCarrierInput] = useState("Delhivery");
+  const [awbInput, setAwbInput] = useState("");
   const [savingTracking, setSavingTracking] = useState(false);
 
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelReason, setCancelReason] = useState("");
+
+  const drawerOrder = useMemo(
+    () => orders.find((o) => o._id === drawerOrderId) || null,
+    [orders, drawerOrderId]
+  );
+
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const t = setTimeout(() => {
       const next = searchInput.trim();
       setDebouncedSearch((prev) => {
         if (prev !== next) setPage(1);
         return next;
       });
     }, 300);
-    return () => clearTimeout(timer);
+    return () => clearTimeout(t);
   }, [searchInput]);
 
-  const loadOrders = useCallback(
-    async (overrideSearch) => {
-      setLoading(true);
-      setError("");
-      try {
-        const searchTerm =
-          typeof overrideSearch === "string"
-            ? overrideSearch.trim()
-            : debouncedSearch;
+  const loadOrders = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const params = {
+        page,
+        limit: PAGE_SIZE,
+        sort: sortBy,
+        include_failed: includeFailedOnline ? "true" : "false",
+      };
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (statusFilter) params.status = statusFilter;
 
-        const params = {
-          page,
-          limit: PAGE_SIZE,
-          sort: sortBy,
-          include_failed: includeFailedOnline ? "true" : "false",
-        };
-        if (searchTerm) params.search = searchTerm;
-        if (statusFilter) params.status = statusFilter;
+      const { data } = await axiosClient.get("/orders", { params });
+      const root = data?.data || data || {};
+      const rawList = Array.isArray(root.orders) ? root.orders : [];
+      const list = includeFailedOnline
+        ? rawList
+        : rawList.filter(
+            (ord) =>
+              !(
+                String(ord.payment_method || "").toUpperCase() === "ONLINE" &&
+                String(ord.payment_status || "").toUpperCase() === "FAILED"
+              )
+          );
 
-        const { data } = await axiosClient.get("/orders", { params });
-        const root = data?.data || data || {};
-        const rawList = Array.isArray(root.orders) ? root.orders : [];
-        const list = includeFailedOnline
-          ? rawList
-          : rawList.filter((ord) => {
-              const pm = String(ord.payment_method || "COD").toUpperCase();
-              const ps = String(ord.payment_status || "PENDING").toUpperCase();
-              return !(pm === "ONLINE" && ps === "FAILED");
-            });
-
-        const respTotal = Number(root.total ?? list.length ?? 0);
-        const respPages = Math.max(1, Number(root.pages ?? 1) || 1);
-        setOrders(list);
-        setTotalOrders(respTotal);
-        setTotalPages(respPages);
-        setPage((prev) =>
-          Math.min(respPages, Math.max(1, Number(root.page ?? prev) || 1))
-        );
-      } catch (err) {
-        setError(err.response?.data?.message || "Failed to load orders.");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [debouncedSearch, statusFilter, includeFailedOnline, sortBy, page]
-  );
+      const respPages = Math.max(1, Number(root.pages ?? 1) || 1);
+      setOrders(list);
+      setTotalOrders(Number(root.total ?? list.length ?? 0));
+      setTotalPages(respPages);
+      setPage((p) => Math.min(respPages, Math.max(1, Number(root.page ?? p) || 1)));
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to load orders.");
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedSearch, statusFilter, includeFailedOnline, sortBy, page]);
 
   useEffect(() => {
     loadOrders();
   }, [loadOrders]);
 
-  const handleSearchSubmit = (e) => {
-    e.preventDefault();
-    const next = searchInput.trim();
-    setPage(1);
-    setDebouncedSearch(next);
-    loadOrders(next);
+  const patchOrder = (id, patch) => {
+    setOrders((prev) => prev.map((o) => (o._id === id ? { ...o, ...patch } : o)));
   };
 
-  const openTrackingModal = (order) => {
-    setTrackingOrder(order);
-    setCarrierInput(order?.tracking?.carrier || "Delhivery");
-    setTrackingNumberInput(order?.tracking?.tracking_number || "");
-    setError("");
+  const openDrawer = (order) => {
+    setDrawerOrderId(order._id);
+    const carrier = order?.tracking?.carrier || "Delhivery";
+    setCarrierInput(carrier);
+    setAwbInput(order?.tracking?.tracking_number || generateAwbCode(carrier));
   };
 
-  const handleSaveTracking = async (e) => {
-    e.preventDefault();
-    if (!trackingOrder?._id) return;
-
-    const cleanTracking = trackingNumberInput.trim().toUpperCase();
-    if (!cleanTracking) {
-      setError("Tracking number is required.");
-      return;
-    }
-
+  const saveTracking = async (orderId, carrier, awb) => {
     setSavingTracking(true);
     setError("");
     setNotice("");
     try {
-      const { data } = await axiosClient.patch(
-        `/orders/${trackingOrder._id}/tracking`,
-        {
-          carrier: carrierInput.trim(),
-          tracking_number: cleanTracking,
-        }
-      );
-      setNotice(data?.message || "Tracking details saved.");
-      setTrackingOrder(null);
-      await loadOrders();
+      const cleanAwb = String(awb || generateAwbCode(carrier))
+        .trim()
+        .toUpperCase();
+      const { data } = await axiosClient.patch(`/orders/${orderId}/tracking`, {
+        carrier: String(carrier || "Delhivery").trim(),
+        tracking_number: cleanAwb,
+      });
+      patchOrder(orderId, {
+        tracking: data?.order?.tracking || {
+          carrier,
+          tracking_number: cleanAwb,
+          updated_at: new Date().toISOString(),
+        },
+      });
+      setNotice(`Tracking saved: ${cleanAwb}`);
     } catch (err) {
       setError(err.response?.data?.message || "Failed to save tracking.");
     } finally {
@@ -206,160 +307,191 @@ const OrdersAdmin = () => {
     }
   };
 
-  const handleStatusChange = async (orderId, nextStatus) => {
+  const executeStatusUpdate = async (order, nextStatus, note = "") => {
+    setBusyId(order._id);
     setError("");
     setNotice("");
-    setBusyOrderId(orderId);
     try {
-      await axiosClient.patch(`/orders/${orderId}/status`, {
+      const { data } = await axiosClient.patch(`/orders/${order._id}/status`, {
         order_status: nextStatus,
+        ...(note ? { note } : {}),
       });
-      setNotice(`Order status updated to ${nextStatus}.`);
-      await loadOrders();
+      const updated = data?.order || {};
+      patchOrder(order._id, updated);
+      setNotice(
+        nextStatus === "SHIPPED" && updated?.tracking?.tracking_number
+          ? `Shipped · AWB ${updated.tracking.tracking_number}`
+          : `Updated to ${nextStatus}`
+      );
     } catch (err) {
-      setError(err.response?.data?.message || "Failed to update order status.");
+      setError(err.response?.data?.message || "Failed to update status.");
     } finally {
-      setBusyOrderId("");
+      setBusyId("");
     }
   };
 
-  const handleReturnReview = async (orderId, action) => {
-    setError("");
-    setNotice("");
-    setBusyOrderId(orderId);
-    try {
-      await axiosClient.patch(`/orders/${orderId}/return-review`, { action });
-      setNotice(`Return/replacement ${action.toLowerCase()}d.`);
-      await loadOrders();
-    } catch (err) {
-      setError(err.response?.data?.message || "Failed to review request.");
-    } finally {
-      setBusyOrderId("");
+  const handleStatusSelect = (order, nextStatus) => {
+    if (nextStatus === "CANCELLED") {
+      setCancelTarget(order);
+      setCancelReason("");
+      return;
     }
+    executeStatusUpdate(order, nextStatus);
   };
 
-  const handleRefundToWallet = async (orderId) => {
+  const handleConfirmCancel = async (e) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+    const target = cancelTarget;
+    const note = cancelReason.trim() || "Cancelled by admin.";
+    setCancelTarget(null);
+    await executeStatusUpdate(target, "CANCELLED", note);
+  };
+
+  const handleRefundWallet = async (orderId) => {
+    setBusyId(orderId);
     setError("");
     setNotice("");
-    setBusyOrderId(orderId);
     try {
       const { data } = await axiosClient.patch(`/orders/${orderId}/refund-wallet`);
+      patchOrder(orderId, {
+        ...(data?.order || {}),
+        payment_status: "REFUNDED",
+        wallet_refunded: true,
+      });
       setNotice(data?.message || "Refund credited to customer Court Wallet.");
-      await loadOrders();
     } catch (err) {
-      setError(
-        err.response?.data?.message || "Failed to credit wallet refund."
-      );
+      setError(err.response?.data?.message || "Refund failed.");
     } finally {
-      setBusyOrderId("");
+      setBusyId("");
+    }
+  };
+
+  const handleReturnAction = async (orderId, action) => {
+    setBusyId(orderId);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await axiosClient.patch(`/orders/${orderId}/return-review`, {
+        action,
+      });
+      patchOrder(orderId, data?.order || {});
+      setNotice(`Return ${action.toLowerCase()}d.`);
+    } catch (err) {
+      setError(err.response?.data?.message || "Return action failed.");
+    } finally {
+      setBusyId("");
     }
   };
 
   const handleDownloadInvoice = async (order) => {
-    const orderId = order?._id || order?.id;
-    if (!orderId) return;
+    const id = order?._id;
+    if (!id) return;
+    setDownloadingId(id);
     setError("");
-    setDownloadingId(orderId);
     try {
-      const { data } = await axiosClient.get(`/orders/${orderId}/invoice`, {
+      const { data } = await axiosClient.get(`/orders/${id}/invoice`, {
         responseType: "blob",
       });
-      const pdfBlob =
+      const blob =
         data instanceof Blob ? data : new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(pdfBlob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `SmashGear-Invoice-${order.order_number || orderId}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `SmashGear-Invoice-${order.order_number || id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setError(
-        await parseBlobErrorMessage(err, "Failed to download PDF invoice.")
-      );
+      setError(await parseBlobErrorMessage(err, "Invoice download failed."));
     } finally {
       setDownloadingId("");
     }
   };
 
-  const hasActiveFilters = Boolean(
-    debouncedSearch ||
-      statusFilter ||
-      includeFailedOnline ||
-      sortBy !== "-created_at"
-  );
-  const rangeStart = totalOrders === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
-  const rangeEnd = Math.min(totalOrders, page * PAGE_SIZE);
-  const pageButtons = buildPageNumbers(page, totalPages);
+  const drawerStatus = String(drawerOrder?.order_status || "PLACED").toUpperCase();
+  const drawerPs = String(drawerOrder?.payment_status || "PENDING").toUpperCase();
+  const drawerTerminal = ["CANCELLED", "RETURNED"].includes(drawerStatus);
+  const drawerReplacement =
+    drawerStatus === "RETURNED" &&
+    String(drawerOrder?.return_request?.type || "").toUpperCase() === "REPLACEMENT";
+  const drawerRefunded = Boolean(drawerOrder?.wallet_refunded) || drawerPs === "REFUNDED";
+  const drawerCanRefund =
+    drawerOrder &&
+    ["CANCELLED", "RETURNED"].includes(drawerStatus) &&
+    !drawerReplacement &&
+    !drawerRefunded;
+  const drawerPricing = drawerOrder?.pricing || {};
 
   return (
-    <div className="max-w-[1280px] mx-auto space-y-6 text-white pb-12">
+    <div className="max-w-[1280px] mx-auto space-y-6 text-white pb-14">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-lime-bright">
-            Fulfillment &amp; Orders
+            Order Management
           </p>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mt-0.5">
-            Order Management ({totalOrders})
+          <h1 className="text-2xl sm:text-3xl font-extrabold mt-0.5">
+            Orders ({totalOrders})
           </h1>
         </div>
 
-        <form
-          onSubmit={handleSearchSubmit}
-          className="flex items-center gap-2.5 w-full sm:w-auto"
-        >
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           <input
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search orders, customer, phone..."
-            className="w-full sm:w-72 bg-surface-card text-white text-xs sm:text-sm px-4 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime"
+            placeholder="Search order ID, customer, phone..."
+            className="w-full sm:w-72 bg-surface-card text-sm px-4 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime"
           />
           <button
-            type="submit"
-            className="px-5 py-2.5 rounded-xl bg-lime hover:bg-lime-bright text-on-lime font-extrabold text-xs uppercase tracking-wider shrink-0"
+            type="button"
+            onClick={loadOrders}
+            className="px-4 py-2.5 rounded-xl bg-surface-high hover:bg-neutral-700 border border-card-border text-xs font-bold uppercase"
           >
-            Search
+            Refresh
           </button>
-        </form>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(1);
-            }}
-            className="bg-surface-card text-neutral-200 text-xs font-medium px-3.5 py-2 rounded-xl border border-card-border focus:outline-none focus:border-lime"
-          >
-            {STATUS_FILTERS.map((chip) => (
-              <option key={chip.key || "ALL"} value={chip.key}>
-                {chip.label}
-              </option>
-            ))}
-          </select>
+        <div className="flex flex-wrap gap-1.5">
+          {STATUS_TABS.map((t) => (
+            <button
+              key={t.key || "ALL"}
+              type="button"
+              onClick={() => {
+                setStatusFilter(t.key);
+                setPage(1);
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border ${
+                statusFilter === t.key
+                  ? "bg-lime text-on-lime border-lime"
+                  : "bg-surface-card text-neutral-300 border-card-border hover:text-white"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
 
+        <div className="flex items-center gap-2">
           <select
-            aria-label="Sort orders"
             value={sortBy}
             onChange={(e) => {
               setSortBy(e.target.value);
               setPage(1);
             }}
-            className="bg-surface-card text-neutral-200 text-xs font-medium px-3.5 py-2 rounded-xl border border-card-border focus:outline-none focus:border-lime"
+            className="bg-surface-card text-xs px-3 py-2 rounded-xl border border-card-border"
           >
-            {SORT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
               </option>
             ))}
           </select>
 
-          <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-card border border-card-border text-xs text-neutral-300 cursor-pointer select-none">
+          <label className="inline-flex items-center gap-2 text-xs text-neutral-300 bg-surface-card px-3 py-2 rounded-xl border border-card-border cursor-pointer">
             <input
               type="checkbox"
               checked={includeFailedOnline}
@@ -369,402 +501,464 @@ const OrdersAdmin = () => {
               }}
               className="accent-[#95E116]"
             />
-            <span>Failed Online</span>
+            Failed Online
           </label>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput("");
-                setDebouncedSearch("");
-                setStatusFilter("");
-                setIncludeFailedOnline(false);
-                setSortBy("-created_at");
-                setPage(1);
-              }}
-              className="px-3 py-2 rounded-xl bg-surface-card border border-card-border text-xs text-neutral-300 hover:text-lime-bright"
-            >
-              Reset
-            </button>
-          )}
         </div>
-
-        {totalOrders > 0 && (
-          <div className="text-xs font-mono text-neutral-400">
-            Showing {rangeStart}–{rangeEnd} of {totalOrders}
-          </div>
-        )}
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs flex items-center justify-between gap-3">
+        <div className="px-4 py-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs flex justify-between">
           <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError("")}
-            className="text-red-300 hover:text-white font-mono"
-          >
-            ✕
-          </button>
+          <button type="button" onClick={() => setError("")}>✕</button>
         </div>
       )}
       {notice && (
-        <div className="p-3.5 rounded-xl bg-lime/10 border border-lime/40 text-lime-bright text-xs flex items-center justify-between gap-3">
+        <div className="px-4 py-3 rounded-xl bg-lime/10 border border-lime/40 text-lime-bright text-xs flex justify-between">
           <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice("")}
-            className="text-lime-bright hover:text-white font-mono"
-          >
-            ✕
-          </button>
+          <button type="button" onClick={() => setNotice("")}>✕</button>
         </div>
       )}
 
-      <div className="rounded-2xl bg-surface-card border border-card-border overflow-hidden">
-        <div className="hidden lg:grid grid-cols-[1.6fr_1.1fr_0.8fr_0.75fr_0.95fr_1.5fr] gap-4 px-6 py-3.5 border-b border-card-border text-[11px] font-mono uppercase tracking-wider text-neutral-400">
-          <div>Order &amp; Items</div>
-          <div>Customer</div>
-          <div>Payment</div>
-          <div>Total</div>
-          <div>Status</div>
-          <div className="text-right">Actions</div>
+      {loading ? (
+        <div className="rounded-2xl bg-surface-card border border-card-border py-16 text-center font-mono text-xs text-neutral-400">
+          LOADING ORDERS...
         </div>
+      ) : orders.length === 0 ? (
+        <div className="rounded-2xl bg-surface-card border border-card-border py-14 text-center text-neutral-400 text-sm">
+          No orders found.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {orders.map((order) => {
+            const status = String(order.order_status || "PLACED").toUpperCase();
+            const pm = String(order.payment_method || "COD").toUpperCase();
+            const ps = String(order.payment_status || "PENDING").toUpperCase();
+            const isTerminal = ["CANCELLED", "RETURNED"].includes(status);
+            const isReplacement =
+              status === "RETURNED" &&
+              String(order.return_request?.type || "").toUpperCase() === "REPLACEMENT";
+            const isAlreadyRefunded = Boolean(order.wallet_refunded) || ps === "REFUNDED";
+            const canRefund =
+              ["CANCELLED", "RETURNED"].includes(status) &&
+              !isReplacement &&
+              !isAlreadyRefunded;
 
-        {loading ? (
-          <div className="py-16 text-center font-mono text-xs text-neutral-400">
-            LOADING ORDERS...
-          </div>
-        ) : orders.length === 0 ? (
-          <div className="py-14 text-center text-neutral-400 text-sm">
-            No orders found.
-          </div>
-        ) : (
-          <div className="divide-y divide-card-border/70">
-            {orders.map((order) => {
-              const status = String(
-                order.order_status || "PLACED"
-              ).toUpperCase();
-              const allowedOptions = ALLOWED_NEXT_STATUSES[status] || [status];
-              const paymentMethod = String(
-                order.payment_method || "COD"
-              ).toUpperCase();
-              const paymentStatus = String(
-                order.payment_status || "PENDING"
-              ).toUpperCase();
-              const isPaymentFailed =
-                paymentMethod === "ONLINE" && paymentStatus === "FAILED";
-              const returnReq = order.return_request || {};
-              const returnStatus = returnReq.status || "NONE";
-              const requestType = String(returnReq.type || "RETURN").toUpperCase();
-              const isReplacementReturn =
-                status === "RETURNED" && requestType === "REPLACEMENT";
+            const awb = order?.tracking?.tracking_number || "";
+            const carrier = order?.tracking?.carrier || "";
+            const addr = order.shipping_address || {};
+            const cust = order.user_id || {};
+            const items = Array.isArray(order.items) ? order.items : [];
+            const busy = busyId === order._id;
 
-              const canRefundWallet =
-                paymentMethod === "ONLINE" &&
-                ["CANCELLED", "RETURNED"].includes(status) &&
-                !isReplacementReturn &&
-                ["PAID", "REFUND_PENDING"].includes(paymentStatus) &&
-                !order.wallet_refunded;
-
-              const addr = order.shipping_address || {};
-              const customer = order.user_id || {};
-              const items = Array.isArray(order.items) ? order.items : [];
-              const firstItem = items[0];
-              const thumb = firstItem?.image || "";
-              const isBusy = busyOrderId === order._id;
-              const isDownloading = downloadingId === order._id;
-              const isTerminal = status === "CANCELLED" || status === "RETURNED";
-              const badgeClass =
-                STATUS_BADGE_CLASSES[status] ||
-                "bg-surface-high border-card-border text-neutral-200";
-              const trackingNo = order?.tracking?.tracking_number || "";
-              const carrierName = order?.tracking?.carrier || "";
-
-              return (
-                <div
-                  key={order._id}
-                  className="px-5 lg:px-6 py-4 space-y-3 hover:bg-obsidian/45 transition-colors"
-                >
-                  <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1.1fr_0.8fr_0.75fr_0.95fr_1.5fr] gap-3 lg:gap-4 items-center">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      {thumb ? (
-                        <img
-                          src={thumb}
-                          alt={firstItem?.name || "Order item"}
-                          className="w-12 h-12 rounded-xl object-cover bg-obsidian border border-card-border shrink-0"
-                        />
-                      ) : (
-                        <div className="w-12 h-12 rounded-xl bg-obsidian border border-card-border flex items-center justify-center text-[10px] font-mono text-neutral-500 shrink-0">
-                          SG
-                        </div>
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-mono text-xs font-bold text-white truncate">
-                          {order.order_number || order._id}
-                        </div>
-                        <div className="text-xs text-neutral-400 truncate mt-0.5">
-                          {items.length > 0
-                            ? `${firstItem.name} × ${firstItem.quantity}${
-                                items.length > 1
-                                  ? ` +${items.length - 1} more`
-                                  : ""
-                              }`
-                            : "No items"}
-                        </div>
-                        {trackingNo && (
-                          <div className="font-mono text-[10px] text-lime-bright/90 truncate mt-0.5">
-                            {carrierName ? `${carrierName}: ` : ""}
-                            {trackingNo}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="text-xs min-w-0">
-                      <div className="font-semibold text-white truncate">
-                        {addr.full_name || customer.full_name || "Customer"}
-                      </div>
-                      <div className="font-mono text-[11px] text-neutral-400 truncate">
-                        {addr.phone || customer.phone || "—"}
-                      </div>
-                    </div>
-
-                    <div className="text-xs">
-                      <div className="font-mono text-neutral-200">
-                        {paymentMethod}
-                      </div>
-                      <div className="font-mono text-[11px] text-neutral-400">
-                        {paymentStatus}
-                      </div>
-                    </div>
-
-                    <div className="font-mono text-sm font-extrabold text-white">
-                      {formatRupees(resolveOrderTotal(order))}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <select
-                        aria-label="Order status"
-                        value={status}
-                        disabled={isBusy || isTerminal || isPaymentFailed}
-                        onChange={(e) =>
-                          handleStatusChange(order._id, e.target.value)
-                        }
-                        className={`px-3 py-1 rounded-full border font-mono text-[11px] font-bold focus:outline-none disabled:opacity-70 ${badgeClass}`}
-                      >
-                        {allowedOptions.map((opt) => (
-                          <option
-                            key={opt}
-                            value={opt}
-                            className="bg-obsidian text-white"
-                          >
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                      {order.wallet_refunded && (
-                        <span className="px-2 py-0.5 rounded-full bg-lime/10 border border-lime/30 text-lime-bright font-mono text-[10px]">
-                          Refunded
+            return (
+              <div
+                key={order._id}
+                className="rounded-2xl bg-surface-card border border-card-border p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-mono text-sm font-bold text-white">
+                        {order.order_number || order._id}
+                      </span>
+                      <span className="text-xs font-mono text-neutral-400">
+                        {pm} ({ps})
+                      </span>
+                      {awb && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-lime/10 border border-lime/35 text-lime-bright font-mono text-[11px]">
+                          {carrier ? `${carrier} · ` : ""}
+                          {awb}
                         </span>
                       )}
                     </div>
-
-                    <div className="flex flex-wrap items-center lg:justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openTrackingModal(order)}
-                        className="px-3 py-1.5 rounded-lg bg-obsidian hover:bg-surface-high border border-card-border text-xs font-semibold text-lime-bright"
-                      >
-                        {trackingNo ? "Edit Tracking" : "Tracking"}
-                      </button>
-                      {canRefundWallet && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleRefundToWallet(order._id)}
-                          className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-[11px] font-semibold disabled:opacity-50"
-                        >
-                          Refund Wallet
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isDownloading}
-                        onClick={() => handleDownloadInvoice(order)}
-                        className="px-3.5 py-1.5 rounded-lg bg-obsidian hover:bg-surface-high border border-card-border text-xs font-semibold text-neutral-200 disabled:opacity-50"
-                      >
-                        {isDownloading ? "PDF..." : "Invoice"}
-                      </button>
+                    <div className="text-xs text-neutral-400">
+                      {addr.full_name || cust.full_name || "Customer"} ·{" "}
+                      {addr.phone || cust.phone || "—"} · {addr.city || ""}
                     </div>
                   </div>
 
-                  {!isPaymentFailed && returnStatus === "REQUESTED" && (
-                    <div className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="text-amber-200">
-                        <span className="font-mono font-bold uppercase">
-                          {requestType} Requested:
-                        </span>{" "}
-                        {returnReq.reason || "No reason given"}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleReturnReview(order._id, "APPROVE")}
-                          className="px-3 py-1 rounded-lg bg-lime text-on-lime font-bold text-[11px]"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleReturnReview(order._id, "REJECT")}
-                          className="px-3 py-1 rounded-lg bg-red-950/75 text-red-200 border border-red-500/40 font-semibold text-[11px]"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-base font-extrabold text-white mr-1">
+                      {formatRupees(resolveOrderTotal(order))}
+                    </span>
 
-                  {!isPaymentFailed && returnStatus === "APPROVED" && (
-                    <div className="px-4 py-2.5 rounded-xl bg-lime/10 border border-lime/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-mono text-lime-bright">
-                        {requestType} approved — confirm receipt to complete.
-                      </span>
+                    <select
+                      value={status}
+                      disabled={busy || isTerminal}
+                      onChange={(e) => handleStatusSelect(order, e.target.value)}
+                      className="bg-obsidian text-white font-mono text-xs font-bold px-3 py-2 rounded-xl border border-card-border focus:outline-none focus:border-lime disabled:opacity-60"
+                    >
+                      {(ALLOWED_NEXT[status] || [status]).map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+
+                    {canRefund ? (
                       <button
                         type="button"
-                        disabled={isBusy}
-                        onClick={() => handleReturnReview(order._id, "COMPLETE")}
-                        className="px-3 py-1 rounded-lg bg-lime text-on-lime font-bold text-[11px]"
+                        disabled={busy}
+                        onClick={() => handleRefundWallet(order._id)}
+                        className="px-3.5 py-2 rounded-xl bg-lime hover:bg-lime-bright text-on-lime text-xs font-extrabold"
                       >
-                        {requestType === "REPLACEMENT"
-                          ? "Complete Replacement"
-                          : "Mark Returned"}
+                        Refund Wallet
+                      </button>
+                    ) : (
+                      isAlreadyRefunded &&
+                      !isReplacement && (
+                        <span className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-mono text-[11px] font-bold">
+                          Refunded ✓
+                        </span>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => openDrawer(order)}
+                      className="px-3.5 py-2 rounded-xl bg-obsidian hover:bg-surface-high border border-card-border text-xs font-semibold text-lime-bright"
+                    >
+                      Details &amp; AWB
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={downloadingId === order._id}
+                      onClick={() => handleDownloadInvoice(order)}
+                      className="px-3.5 py-2 rounded-xl bg-obsidian hover:bg-surface-high border border-card-border text-xs font-semibold text-neutral-200"
+                    >
+                      {downloadingId === order._id ? "PDF…" : "Invoice"}
+                    </button>
+                  </div>
+                </div>
+
+                <OrderProgressLine order={order} />
+
+                {items.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {items.map((it, idx) => (
+                      <div
+                        key={it._id || idx}
+                        className="flex items-center justify-between text-xs bg-obsidian/60 px-3.5 py-2 rounded-xl border border-card-border/60"
+                      >
+                        <span className="truncate text-neutral-200">
+                          {it.name} × {it.quantity}
+                          {it.shoe_size ? ` (UK ${it.shoe_size})` : ""}
+                          {it.string_tension_lbs ? ` (${it.string_tension_lbs} lbs)` : ""}
+                        </span>
+                        <span className="font-mono text-neutral-300 ml-2 shrink-0">
+                          {formatRupees(
+                            it.line_total ??
+                              Number(it.unit_price || 0) * Number(it.quantity || 1)
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {order.return_request?.status === "REQUESTED" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+                    <span className="text-amber-200 font-mono">
+                      {order.return_request.type || "RETURN"} REQUESTED:{" "}
+                      {order.return_request.reason}
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleReturnAction(order._id, "APPROVE")}
+                        className="px-3 py-1 rounded-lg bg-lime text-on-lime font-bold"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleReturnAction(order._id, "REJECT")}
+                        className="px-3 py-1 rounded-lg bg-rose-950 text-rose-200 border border-rose-500/40"
+                      >
+                        Reject
                       </button>
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {totalOrders > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-4 text-xs font-mono text-neutral-400">
+        <div className="flex items-center justify-between text-xs font-mono text-neutral-400">
           <div>
             Page <span className="text-white font-bold">{page}</span> of{" "}
             <span className="text-white font-bold">{totalPages}</span>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex gap-2">
             <button
               type="button"
               disabled={page <= 1 || loading}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="px-3.5 py-1.5 rounded-xl bg-surface-card border border-card-border text-neutral-200 disabled:opacity-40"
+              className="px-3.5 py-1.5 rounded-xl bg-surface-card border border-card-border disabled:opacity-40"
             >
-              ← Prev
+              Prev
             </button>
-            {pageButtons.map((p) => {
-              const prevPage = pageButtons[pageButtons.indexOf(p) - 1];
-              const showGap = prevPage && p - prevPage > 1;
-              return (
-                <React.Fragment key={p}>
-                  {showGap && <span className="px-1.5 text-neutral-500">…</span>}
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => setPage(p)}
-                    className={`w-8 h-8 rounded-xl border font-bold ${
-                      p === page
-                        ? "bg-lime text-on-lime border-lime"
-                        : "bg-surface-card text-neutral-300 border-card-border"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                </React.Fragment>
-              );
-            })}
             <button
               type="button"
               disabled={page >= totalPages || loading}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="px-3.5 py-1.5 rounded-xl bg-surface-card border border-card-border text-neutral-200 disabled:opacity-40"
+              className="px-3.5 py-1.5 rounded-xl bg-surface-card border border-card-border disabled:opacity-40"
             >
-              Next →
+              Next
             </button>
           </div>
         </div>
       )}
 
-      {trackingOrder && (
+      {drawerOrder && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm px-4"
-          onClick={() => !savingTracking && setTrackingOrder(null)}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end"
+          onClick={() => setDrawerOrderId(null)}
         >
-          <form
-            onSubmit={handleSaveTracking}
+          <aside
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-surface-card border border-card-border p-6 space-y-4"
+            className="w-full max-w-lg h-full bg-surface-card border-l border-card-border p-6 overflow-y-auto space-y-5"
           >
-            <div>
-              <p className="text-[10px] font-mono uppercase tracking-widest text-lime-bright">
-                {trackingOrder.order_number || trackingOrder._id}
-              </p>
-              <h3 className="text-lg font-extrabold text-white mt-0.5">
-                Shipment Tracking
-              </h3>
+            <div className="flex items-start justify-between border-b border-card-border pb-4">
+              <div>
+                <div className="text-[11px] font-mono text-lime-bright">
+                  {drawerOrder.order_number || drawerOrder._id}
+                </div>
+                <h2 className="text-xl font-extrabold">Order Details</h2>
+                <div className="text-[11px] text-neutral-400 font-mono mt-0.5">
+                  {String(drawerOrder.payment_method || "COD").toUpperCase()} ·{" "}
+                  {drawerPs}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOrderId(null)}
+                className="px-3 py-1 rounded-lg bg-obsidian border border-card-border text-xs"
+              >
+                Close
+              </button>
             </div>
 
-            <div>
-              <label className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 mb-1">
-                Courier Partner
-              </label>
-              <input
-                type="text"
-                value={carrierInput}
-                onChange={(e) => setCarrierInput(e.target.value)}
-                placeholder="e.g. Delhivery, BlueDart, India Post"
-                className="w-full bg-obsidian text-white text-xs px-3.5 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime"
-              />
+            <OrderProgressLine order={drawerOrder} />
+
+            <div className="rounded-xl bg-obsidian border border-card-border p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono uppercase text-neutral-400">
+                  Fulfillment &amp; Refund
+                </span>
+                {(drawerStatus === "CANCELLED" ||
+                  drawerStatus === "RETURNED" ||
+                  drawerOrder.return_request?.status === "REQUESTED") && (
+                  <Link
+                    to="/admin/returns-refunds"
+                    className="text-[11px] font-mono text-lime-bright hover:underline"
+                  >
+                    Open Returns &amp; Refunds →
+                  </Link>
+                )}
+              </div>
+
+              <select
+                value={drawerStatus}
+                disabled={busyId === drawerOrder._id || drawerTerminal}
+                onChange={(e) => handleStatusSelect(drawerOrder, e.target.value)}
+                className="w-full bg-surface-card text-white font-mono text-xs font-bold px-3 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime disabled:opacity-60"
+              >
+                {(ALLOWED_NEXT[drawerStatus] || [drawerStatus]).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+
+              {drawerCanRefund ? (
+                <button
+                  type="button"
+                  disabled={busyId === drawerOrder._id}
+                  onClick={() => handleRefundWallet(drawerOrder._id)}
+                  className="w-full py-2.5 rounded-xl bg-lime hover:bg-lime-bright text-on-lime font-extrabold text-xs uppercase"
+                >
+                  {busyId === drawerOrder._id ? "Processing…" : "Approve & Refund Wallet"}
+                </button>
+              ) : (
+                drawerRefunded &&
+                !drawerReplacement && (
+                  <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-3 py-2 text-center font-mono text-xs font-bold text-emerald-300">
+                    Refunded to Court Wallet ✓
+                  </div>
+                )
+              )}
             </div>
 
-            <div>
-              <label className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 mb-1">
-                Tracking Number
-              </label>
-              <input
-                type="text"
-                required
-                value={trackingNumberInput}
-                onChange={(e) =>
-                  setTrackingNumberInput(e.target.value.toUpperCase())
-                }
-                placeholder="e.g. SGTRK984721IN"
-                className="w-full bg-obsidian text-white font-mono text-xs px-3.5 py-2.5 rounded-xl border border-card-border focus:outline-none focus:border-lime uppercase"
-              />
+            <div className="rounded-xl bg-obsidian border border-card-border p-4 space-y-2.5">
+              <div className="text-xs font-mono uppercase text-neutral-400">
+                Ordered Items ({drawerOrder.items?.length || 0})
+              </div>
+              {(drawerOrder.items || []).map((it, idx) => (
+                <div
+                  key={it._id || idx}
+                  className="flex items-start justify-between gap-3 text-xs border-b border-card-border/50 pb-2 last:border-b-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-white">{it.name}</div>
+                    <div className="text-[11px] font-mono text-neutral-400">
+                      Qty {it.quantity}
+                      {it.shoe_size ? ` · UK ${it.shoe_size}` : ""}
+                      {it.string_tension_lbs ? ` · ${it.string_tension_lbs} lbs` : ""}
+                    </div>
+                  </div>
+                  <span className="font-mono text-neutral-200 shrink-0">
+                    {formatRupees(
+                      it.line_total ??
+                        Number(it.unit_price || 0) * Number(it.quantity || 1)
+                    )}
+                  </span>
+                </div>
+              ))}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="rounded-xl bg-obsidian border border-card-border p-4 text-xs space-y-1.5">
+              <div className="font-mono uppercase text-neutral-400 mb-1">
+                Pricing Summary
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-400">Subtotal</span>
+                <span className="font-mono">{formatRupees(drawerPricing.subtotal)}</span>
+              </div>
+              {(drawerPricing.discount_amount > 0 || drawerPricing.coupon_discount > 0) && (
+                <div className="flex justify-between text-lime-bright">
+                  <span>
+                    Discount
+                    {drawerOrder.coupon_code_snapshot
+                      ? ` (${drawerOrder.coupon_code_snapshot})`
+                      : ""}
+                  </span>
+                  <span className="font-mono">
+                    -{formatRupees(drawerPricing.discount_amount ?? drawerPricing.coupon_discount)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-neutral-400">Shipping</span>
+                <span className="font-mono">
+                  {Number(drawerPricing.shipping_fee) === 0
+                    ? "Free"
+                    : formatRupees(drawerPricing.shipping_fee)}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-card-border/70 pt-2 font-extrabold text-sm">
+                <span>Total</span>
+                <span className="font-mono">{formatRupees(resolveOrderTotal(drawerOrder))}</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-obsidian border border-card-border p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono uppercase text-neutral-400">
+                  Shipment Tracking
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAwbInput(generateAwbCode(carrierInput))}
+                  className="text-[11px] font-mono text-lime-bright hover:underline"
+                >
+                  Auto-generate
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <select
+                  value={carrierInput}
+                  onChange={(e) => setCarrierInput(e.target.value)}
+                  className="bg-surface-card text-xs px-3 py-2.5 rounded-xl border border-card-border"
+                >
+                  {COURIERS.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={awbInput}
+                  onChange={(e) => setAwbInput(e.target.value.toUpperCase())}
+                  className="bg-surface-card font-mono text-xs px-3 py-2.5 rounded-xl border border-card-border uppercase"
+                />
+              </div>
               <button
                 type="button"
                 disabled={savingTracking}
-                onClick={() => setTrackingOrder(null)}
-                className="px-4 py-2 rounded-xl bg-surface-high text-neutral-300 text-xs font-bold uppercase"
+                onClick={() => saveTracking(drawerOrder._id, carrierInput, awbInput)}
+                className="w-full py-2.5 rounded-xl bg-lime hover:bg-lime-bright text-on-lime font-extrabold text-xs uppercase"
               >
-                Cancel
+                {savingTracking ? "Saving…" : "Save Tracking"}
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-obsidian border border-card-border p-4 text-xs space-y-1">
+              <div className="font-mono uppercase text-neutral-400 mb-1">
+                Shipping Address
+              </div>
+              <div className="font-semibold text-white">
+                {drawerOrder.shipping_address?.full_name} ·{" "}
+                {drawerOrder.shipping_address?.phone}
+              </div>
+              <div className="text-neutral-300">
+                {drawerOrder.shipping_address?.address_line1},{" "}
+                {drawerOrder.shipping_address?.city},{" "}
+                {drawerOrder.shipping_address?.state} -{" "}
+                {drawerOrder.shipping_address?.postal_code}
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {cancelTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center px-4"
+          onClick={() => setCancelTarget(null)}
+        >
+          <form
+            onSubmit={handleConfirmCancel}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-surface-card border border-rose-500/40 p-6 space-y-4"
+          >
+            <div>
+              <div className="text-[11px] font-mono text-rose-300">
+                {cancelTarget.order_number}
+              </div>
+              <h3 className="text-lg font-extrabold mt-0.5">
+                Accept &amp; Cancel Order
+              </h3>
+              <p className="text-xs text-neutral-300 mt-1">
+                Stock will be restored immediately. Paid online orders move to Refund
+                Queue for wallet credit.
+              </p>
+            </div>
+            <input
+              type="text"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder="Reason (optional)"
+              className="w-full bg-obsidian text-xs px-3.5 py-2.5 rounded-xl border border-card-border"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="px-4 py-2 rounded-xl bg-surface-high text-xs font-bold"
+              >
+                Keep
               </button>
               <button
                 type="submit"
-                disabled={savingTracking}
-                className="px-5 py-2 rounded-xl bg-lime hover:bg-lime-bright text-on-lime font-extrabold text-xs uppercase disabled:opacity-50"
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold"
               >
-                {savingTracking ? "Saving..." : "Save Tracking"}
+                Accept &amp; Cancel
               </button>
             </div>
           </form>

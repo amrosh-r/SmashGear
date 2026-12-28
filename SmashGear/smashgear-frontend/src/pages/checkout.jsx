@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import axiosClient from "../api/axiosClient";
 import { useCart } from "../context/cartContext";
+import { useAuth } from "../context/authContext";
 import "../style/pagescss/checkout.css";
 
 const COUPON_STORAGE_KEY = "smashgear_applied_coupon";
 const COUPON_DISCOUNT_PAISE_KEY = "smashgear_coupon_discount_paise";
-const PAYMENT_FAILURE_STORAGE_KEY = "smashgear_last_payment_failure";
 
 const formatRupees = (val = 0) =>
   `₹${Number(val || 0).toLocaleString("en-IN", {
@@ -75,12 +75,15 @@ const loadRazorpayScript = () =>
   });
 
 const Checkout = () => {
-  const navigate = useNavigate();
   const { clearDemoBag } = useCart();
+  const { refreshUser } = useAuth();
+
   const [addresses, setAddresses] = useState([]);
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("COD");
+  const [useWalletSplit, setUseWalletSplit] = useState(true);
   const [notes, setNotes] = useState("");
+  const [walletBalancePaise, setWalletBalancePaise] = useState(0);
 
   const [cartSubtotalPaise, setCartSubtotalPaise] = useState(0);
   const [availableCoupons, setAvailableCoupons] = useState([]);
@@ -103,6 +106,7 @@ const Checkout = () => {
   const [submitting, setSubmitting] = useState(false);
   const [downloadingInvoice, setDownloadingInvoice] = useState(false);
   const [placedOrder, setPlacedOrder] = useState(null);
+  const [paymentFailure, setPaymentFailure] = useState(null);
   const [err, setErr] = useState("");
 
   const loadCartSubtotalPaise = useCallback(async () => {
@@ -158,7 +162,7 @@ const Checkout = () => {
   const loadAvailableCoupons = useCallback(async () => {
     setLoadingCoupons(true);
     try {
-      const { data } = await axiosClient.get("/coupons");
+      const { data } = await axiosClient.get("/coupons/available");
       const root = data?.data || data || {};
       const list = Array.isArray(root.coupons)
         ? root.coupons
@@ -192,6 +196,14 @@ const Checkout = () => {
       .catch((e) =>
         setErr(e.response?.data?.message || "Failed to load delivery addresses.")
       );
+
+    axiosClient
+      .get("/users/profile")
+      .then(({ data }) => {
+        const bal = Number(data?.profile?.wallet_balance_paise ?? 0);
+        setWalletBalancePaise(bal);
+      })
+      .catch(() => setWalletBalancePaise(0));
 
     loadCartSubtotalPaise();
     loadAvailableCoupons();
@@ -256,6 +268,26 @@ const Checkout = () => {
     }
   };
 
+  const discountedSubtotalRupees = Math.max(
+    0,
+    cartSubtotalPaise / 100 - couponDiscountPaise / 100
+  );
+  const estimatedShippingRupees =
+    cartSubtotalPaise > 0 ? (discountedSubtotalRupees >= 1500 ? 0 : 99) : 0;
+  const estimatedTotalRupees = discountedSubtotalRupees + estimatedShippingRupees;
+  const estimatedTotalPaise = Math.round(estimatedTotalRupees * 100);
+  const hasEnoughWalletBalance =
+    estimatedTotalPaise > 0 && walletBalancePaise >= estimatedTotalPaise;
+
+  const walletAppliedPaise =
+    paymentMethod === "ONLINE" && useWalletSplit && walletBalancePaise > 0
+      ? Math.min(walletBalancePaise, estimatedTotalPaise)
+      : 0;
+  const remainingRazorpayPaise = Math.max(
+    0,
+    estimatedTotalPaise - walletAppliedPaise
+  );
+
   const handleOnlineRazorpayOrder = async (demoBag) => {
     const scriptReady = await loadRazorpayScript();
     if (!scriptReady || !window.Razorpay) {
@@ -264,6 +296,7 @@ const Checkout = () => {
 
     const { data } = await axiosClient.post("/payments/razorpay/create-order", {
       address_id: selectedAddressId,
+      use_wallet: Boolean(useWalletSplit && walletBalancePaise > 0),
       ...(appliedCoupon?.code ? { coupon_code: appliedCoupon.code } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       ...(Array.isArray(demoBag) && demoBag.length > 0
@@ -273,7 +306,7 @@ const Checkout = () => {
 
     const rzpData = data?.data || data;
     const selectedAddr = addresses.find((a) => a._id === selectedAddressId);
-    let redirectedToFailure = false;
+    let shownFailureCard = false;
 
     try {
       await new Promise((resolve, reject) => {
@@ -305,7 +338,9 @@ const Checkout = () => {
 
               clearDemoBag();
               clearCouponState();
+              setPaymentFailure(null);
               window.dispatchEvent(new Event("smashgear:bag-updated"));
+              if (typeof refreshUser === "function") await refreshUser();
               setPlacedOrder(
                 verifyRes.data?.data || verifyRes.data?.order || verifyRes.data
               );
@@ -333,7 +368,8 @@ const Checkout = () => {
         const rzp = new window.Razorpay(options);
         rzp.on("payment.failed", async (resp) => {
           const reason =
-            resp?.error?.description || "Razorpay payment failed.";
+            resp?.error?.description ||
+            "Your online payment could not be completed.";
           try {
             await axiosClient.post("/payments/razorpay/failed", {
               orderId: rzpData.orderId,
@@ -344,28 +380,22 @@ const Checkout = () => {
             // ignore
           }
 
-          const failurePayload = {
+          setPlacedOrder(null);
+          setPaymentFailure({
             orderId: rzpData.orderId,
             orderNumber: rzpData.orderNumber || "",
-            razorpayOrderId: rzpData.razorpayOrderId,
+            razorpayOrderId:
+              resp?.error?.metadata?.order_id || rzpData.razorpayOrderId || "",
             amountPaise: rzpData.amount,
             reason,
-          };
-          sessionStorage.setItem(
-            PAYMENT_FAILURE_STORAGE_KEY,
-            JSON.stringify(failurePayload)
-          );
-          redirectedToFailure = true;
-          navigate("/payment-failed", {
-            replace: true,
-            state: failurePayload,
           });
+          shownFailureCard = true;
           resolve();
         });
         rzp.open();
       });
     } catch (error) {
-      if (redirectedToFailure) return;
+      if (shownFailureCard) return;
       throw error;
     }
   };
@@ -373,8 +403,19 @@ const Checkout = () => {
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
     setErr("");
+    setPaymentFailure(null);
+
     if (!selectedAddressId) {
       setErr("Please add a delivery address first.");
+      return;
+    }
+
+    if (paymentMethod === "WALLET" && !hasEnoughWalletBalance) {
+      setErr(
+        `Insufficient Court Wallet balance. Available: ${formatRupees(
+          walletBalancePaise / 100
+        )}, Required: ${formatRupees(estimatedTotalRupees)}.`
+      );
       return;
     }
 
@@ -402,6 +443,9 @@ const Checkout = () => {
       clearDemoBag();
       clearCouponState();
       window.dispatchEvent(new Event("smashgear:bag-updated"));
+      if (paymentMethod === "WALLET" && typeof refreshUser === "function") {
+        await refreshUser();
+      }
       setPlacedOrder(data?.order || data?.data?.order || data);
     } catch (error) {
       const detail = error.response?.data?.errors?.[0]?.message;
@@ -522,6 +566,86 @@ const Checkout = () => {
     );
   }
 
+  if (paymentFailure) {
+    return (
+      <div className="checkout-page max-w-[760px] mx-auto px-5 pt-4 pb-16 space-y-6">
+        <div className="p-6 sm:p-8 rounded-2xl bg-surface-card border border-red-500/45 space-y-5 shadow-2xl">
+          <div className="flex items-start gap-3.5">
+            <span className="w-10 h-10 rounded-full bg-red-950/80 border border-red-500/50 text-red-300 flex items-center justify-center font-extrabold text-lg shrink-0">
+              !
+            </span>
+            <div>
+              <p className="text-[11px] font-mono uppercase tracking-widest text-red-300">
+                Payment Declined
+              </p>
+              <h1 className="text-2xl font-extrabold text-white mt-0.5">
+                Your order was not placed.
+              </h1>
+              <p className="text-xs sm:text-sm text-neutral-300 mt-1.5 leading-relaxed">
+                {paymentFailure.reason} No completed order was recorded for this
+                attempt.
+              </p>
+            </div>
+          </div>
+
+          {(paymentFailure.orderNumber || paymentFailure.razorpayOrderId) && (
+            <div className="p-4 rounded-xl bg-obsidian border border-card-border grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+              {paymentFailure.orderNumber && (
+                <div>
+                  <span className="text-neutral-400 block">ORDER REF</span>
+                  <span className="text-white font-bold">
+                    {paymentFailure.orderNumber}
+                  </span>
+                </div>
+              )}
+              {paymentFailure.razorpayOrderId && (
+                <div>
+                  <span className="text-neutral-400 block">GATEWAY ID</span>
+                  <span className="text-neutral-200 break-all">
+                    {paymentFailure.razorpayOrderId}
+                  </span>
+                </div>
+              )}
+              {typeof paymentFailure.amountPaise === "number" && (
+                <div>
+                  <span className="text-neutral-400 block">AMOUNT</span>
+                  <span className="text-white font-bold">
+                    {formatRupees(paymentFailure.amountPaise / 100)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPaymentFailure(null);
+                setErr("");
+              }}
+              className="px-6 py-3 rounded-full bg-lime hover:bg-lime-bright text-on-lime font-extrabold text-xs uppercase tracking-wider"
+            >
+              Try Payment Again →
+            </button>
+            <Link
+              to="/cart"
+              className="px-5 py-3 rounded-full bg-surface-high hover:bg-neutral-700 border border-card-border text-neutral-200 font-bold text-xs uppercase tracking-wider"
+            >
+              Back to Bag
+            </Link>
+            <Link
+              to="/orders"
+              className="px-5 py-3 rounded-full bg-obsidian hover:bg-surface-high border border-card-border text-neutral-400 hover:text-white font-mono text-xs uppercase tracking-wider"
+            >
+              My Orders
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="checkout-page max-w-[760px] mx-auto px-5 pt-4 pb-16 space-y-6">
       <h1 className="text-3xl font-extrabold text-white">Checkout</h1>
@@ -577,25 +701,71 @@ const Checkout = () => {
         </div>
 
         <div>
-          <label className="block text-xs font-mono uppercase text-neutral-400 mb-2">
-            PAYMENT METHOD
-          </label>
-          <div className="grid grid-cols-2 gap-2.5">
-            {["COD", "ONLINE"].map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setPaymentMethod(m)}
-                className={`py-2.5 rounded-xl text-xs font-mono font-bold border ${
-                  paymentMethod === m
-                    ? "bg-lime text-on-lime border-lime"
-                    : "bg-obsidian text-neutral-300 border-card-border"
-                }`}
-              >
-                {m}
-              </button>
-            ))}
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-xs font-mono uppercase text-neutral-400">
+              PAYMENT METHOD
+            </label>
+            <span className="text-[11px] font-mono text-neutral-400">
+              Wallet:{" "}
+              <span className="text-lime-bright font-bold">
+                {formatRupees(walletBalancePaise / 100)}
+              </span>
+            </span>
           </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            {["COD", "ONLINE", "WALLET"].map((m) => {
+              const disabledWallet = m === "WALLET" && !hasEnoughWalletBalance;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={disabledWallet}
+                  onClick={() => setPaymentMethod(m)}
+                  className={`py-2.5 rounded-xl text-xs font-mono font-bold border transition-colors ${
+                    paymentMethod === m
+                      ? "bg-lime text-on-lime border-lime"
+                      : "bg-obsidian text-neutral-300 border-card-border hover:border-neutral-500"
+                  } ${disabledWallet ? "opacity-40 cursor-not-allowed" : ""}`}
+                >
+                  {m}
+                </button>
+              );
+            })}
+          </div>
+
+          {paymentMethod === "ONLINE" && walletBalancePaise > 0 && (
+            <div className="mt-3 p-3.5 rounded-xl bg-obsidian border border-card-border space-y-2">
+              <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                <span className="text-neutral-200 font-semibold">
+                  Use Court Wallet balance first (Split with Razorpay)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={useWalletSplit}
+                  onChange={(e) => setUseWalletSplit(e.target.checked)}
+                  className="accent-[#95E116] w-4 h-4"
+                />
+              </label>
+              {useWalletSplit && estimatedTotalPaise > 0 && (
+                <div className="text-[11px] font-mono text-neutral-400 flex flex-wrap justify-between gap-2 pt-1 border-t border-card-border/60">
+                  <span>
+                    Wallet: <strong className="text-lime-bright">{formatRupees(walletAppliedPaise / 100)}</strong>
+                  </span>
+                  <span>
+                    Razorpay: <strong className="text-white">{formatRupees(remainingRazorpayPaise / 100)}</strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {paymentMethod === "WALLET" && !hasEnoughWalletBalance && estimatedTotalPaise > 0 && (
+            <p className="mt-2 text-[11px] font-mono text-neutral-500">
+              Need {formatRupees(estimatedTotalRupees)} in Court Wallet to pay
+              with WALLET.
+            </p>
+          )}
         </div>
 
         <div className="p-4 rounded-xl bg-obsidian border border-card-border space-y-3">
@@ -721,9 +891,15 @@ const Checkout = () => {
           {submitting
             ? paymentMethod === "ONLINE"
               ? "Opening Razorpay..."
+              : paymentMethod === "WALLET"
+              ? "Paying with Wallet..."
               : "Confirming Order..."
             : paymentMethod === "ONLINE"
-            ? "Pay Online & Place Order →"
+            ? walletAppliedPaise > 0
+              ? `Pay ${formatRupees(remainingRazorpayPaise / 100)} via Razorpay →`
+              : "Pay Online & Place Order →"
+            : paymentMethod === "WALLET"
+            ? `Pay ${formatRupees(estimatedTotalRupees)} with Wallet →`
             : "Place Order →"}
         </button>
       </form>

@@ -74,6 +74,17 @@ const TRACKING_STEPS = [
   { key: "DELIVERED", label: "Delivered" },
 ];
 
+const CANCEL_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
+
+const canCustomerCancel = (order) => {
+  const status = String(order?.order_status || order?.status || "").toUpperCase();
+  if (!["PLACED", "CONFIRMED"].includes(status)) return false;
+
+  const createdMs = new Date(order?.created_at || order?.createdAt || 0).getTime();
+  if (!createdMs || Number.isNaN(createdMs)) return true;
+  return Date.now() - createdMs <= CANCEL_WINDOW_MS;
+};
+
 const OrderTimeline = ({ order }) => {
   const status = String(
     order?.order_status || order?.status || "PLACED"
@@ -454,9 +465,11 @@ const Orders = () => {
               const paymentMethod = String(
                 order.payment_method || "COD"
               ).toUpperCase();
-              const canCancel = status === "PLACED" || status === "CONFIRMED";
-              const isInTransit =
-                status === "SHIPPED" || status === "OUT_FOR_DELIVERY";
+              const canCancel = canCustomerCancel(order);
+              const isPreShip = ["PLACED", "CONFIRMED"].includes(status);
+              const isShippedOrLater = ["SHIPPED", "OUT_FOR_DELIVERY"].includes(
+                status
+              );
               const isDownloading = downloadingId === order._id;
 
               const totalVal = resolveOrderTotal(order);
@@ -602,32 +615,28 @@ const Orders = () => {
 
                   <OrderReturnBox order={order} onUpdated={loadMyOrders} />
 
-                  {(canCancel || isInTransit) && (
+                  {canCancel && (
                     <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
-                      {isInTransit && (
-                        <span className="text-[11px] font-mono text-neutral-400">
-                          Cannot cancel after order is shipped
-                        </span>
-                      )}
                       <button
                         type="button"
-                        disabled={!canCancel || cancellingId === order._id}
-                        onClick={() => canCancel && openCancelModal(order)}
-                        className={`px-4 py-1.5 rounded-full border text-xs font-bold uppercase tracking-wider ${
-                          canCancel
-                            ? "bg-red-950/60 hover:bg-red-900/70 border-red-500/40 text-red-200"
-                            : "bg-surface-high/60 border-card-border text-neutral-500 cursor-not-allowed"
-                        } disabled:opacity-60`}
-                        title={
-                          isInTransit
-                            ? "Cancellation is only allowed before the order is shipped."
-                            : "Cancel this order"
-                        }
+                        disabled={cancellingId === order._id}
+                        onClick={() => openCancelModal(order)}
+                        className="px-4 py-1.5 rounded-full border text-xs font-bold uppercase tracking-wider bg-red-950/60 hover:bg-red-900/70 border-red-500/40 text-red-200 disabled:opacity-60"
                       >
                         {cancellingId === order._id
                           ? "Cancelling..."
                           : "Cancel Order"}
                       </button>
+                    </div>
+                  )}
+
+                  {!canCancel && (isShippedOrLater || isPreShip) && (
+                    <div className="flex items-center justify-end pt-1">
+                      <span className="text-[11px] font-mono text-neutral-400">
+                        {isShippedOrLater
+                          ? "Cannot cancel once shipped"
+                          : "Cancellation window (2 days) expired"}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -668,10 +677,11 @@ const Orders = () => {
             </div>
 
             <p className="text-xs text-neutral-300 leading-relaxed">
-              {String(cancelTargetOrder.payment_status || "").toUpperCase() ===
-              "PAID"
-                ? "Your paid amount will be credited to your Court Wallet once cancelled."
-                : "This will cancel your order and restore item stock."}
+              {["PAID", "REFUND_PENDING"].includes(
+                String(cancelTargetOrder.payment_status || "").toUpperCase()
+              )
+                ? "Once cancelled, admin approval credits your refund to your Court Wallet."
+                : "This will cancel your order."}
             </p>
 
             <div>

@@ -52,6 +52,7 @@ const sendAuthResponse = (res, user, statusCode, message) => {
       full_name: user.full_name,
       email: user.email,
       phone: user.phone,
+      wallet_balance_paise: Number(user.wallet_balance_paise ?? 0),
       role: user.role,
       is_verified: user.is_verified,
     },
@@ -401,13 +402,11 @@ export const resetPassword = async (req, res, next) => {
       throw new AppError(STRONG_PASSWORD_MSG, 400);
     }
 
-    // password_hash select: false ആണെങ്കിൽ പോലും ലഭിക്കാൻ .select("+password_hash") ചേർക്കുന്നു
     const user = await User.findOne({ email: normalizedEmail }).select("+password_hash");
     if (!user) {
       throw new AppError("User not found.", 404);
     }
 
-    // പഴയ പാസ്‌വേർഡും പുതിയ പാസ്‌വേർഡും ഒന്നാണോ എന്ന് പരിശോധിക്കുന്നു
     if (user.password_hash) {
       const isSamePassword = await user.comparePassword(new_password);
       if (isSamePassword) {

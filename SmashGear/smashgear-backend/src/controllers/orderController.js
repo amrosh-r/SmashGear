@@ -11,7 +11,9 @@ import { AppError } from "../utils/AppError.js";
 import { streamOrderInvoicePdf } from "../utils/invoicePdf.js";
 
 const MAX_QTY_PER_ITEM = 10;
-const ALLOWED_PAYMENT_METHODS = ["COD", "ONLINE"];
+const ALLOWED_PAYMENT_METHODS = ["COD", "ONLINE", "WALLET"];
+const CANCEL_WINDOW_DAYS = 2;
+const CANCEL_WINDOW_MS = CANCEL_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
 const ALLOWED_ORDER_STATUSES = [
   "PLACED",
@@ -23,7 +25,7 @@ const ALLOWED_ORDER_STATUSES = [
   "CANCELLED",
 ];
 
-// Strict step-by-step fulfillment transitions (no PLACED -> DELIVERED jump)
+// Cancellable only before shipping (PLACED / CONFIRMED)
 const ALLOWED_TRANSITIONS = {
   PLACED: ["CONFIRMED", "CANCELLED"],
   CONFIRMED: ["SHIPPED", "CANCELLED"],
@@ -34,48 +36,50 @@ const ALLOWED_TRANSITIONS = {
   CANCELLED: [],
 };
 
+const FAILED_ONLINE_FILTER = {
+  payment_method: "ONLINE",
+  payment_status: "FAILED",
+};
+
 const generateOrderNumber = () => {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   const randomPart = Math.floor(100000 + Math.random() * 900000);
   return `SG-${datePart}-${randomPart}`;
 };
 
-const isProductPurchasable = (product) =>
+const generateTrackingNumber = (carrier = "Delhivery") => {
+  const prefix =
+    String(carrier || "SGX")
+      .replace(/[^A-Za-z]/g, "")
+      .slice(0, 3)
+      .toUpperCase() || "SGX";
+  const stamp = Date.now().toString().slice(-6);
+  const rand = Math.floor(100000 + Math.random() * 900000);
+  return `${prefix}${stamp}${rand}IN`;
+};
+
+const isProductPurchasable = (p) =>
   Boolean(
-    product &&
-      product.is_active !== false &&
-      product.is_published !== false &&
-      product.is_deleted !== true
+    p && p.is_active !== false && p.is_published !== false && p.is_deleted !== true
   );
 
-const isShoeProductDoc = (product) => {
-  if (!product) return false;
-  const prodName = String(product.name || "").toLowerCase();
-  const brandName = String(product.brand || "").toLowerCase();
-  const hasShoeSizes =
-    Array.isArray(product.shoe_sizes) && product.shoe_sizes.length > 0;
-  const hasSizeLabel = Boolean(product.specs?.size_label);
-
-  return (
-    Boolean(product.is_shoe) ||
-    hasShoeSizes ||
-    hasSizeLabel ||
-    prodName.includes("shoe") ||
-    prodName.includes("footwear") ||
-    brandName.includes("shoe")
+const isShoeProductDoc = (p) => {
+  if (!p) return false;
+  const text = `${p.name || ""} ${p.brand || ""}`.toLowerCase();
+  return Boolean(
+    p.is_shoe ||
+      p.shoe_sizes?.length ||
+      p.specs?.size_label ||
+      text.includes("shoe") ||
+      text.includes("footwear")
   );
 };
 
-const normalizeShoeSize = (val) => {
-  if (typeof val !== "string") return null;
-  const trimmed = val.trim();
-  return trimmed.length > 0 ? trimmed : null;
-};
+const normalizeShoeSize = (val) =>
+  typeof val === "string" && val.trim() ? val.trim() : null;
 
 const appendHistory = (order, status, note, userId = null) => {
-  if (!Array.isArray(order.status_history)) {
-    order.status_history = [];
-  }
+  order.status_history = order.status_history || [];
   order.status_history.push({
     status,
     note,
@@ -84,65 +88,78 @@ const appendHistory = (order, status, note, userId = null) => {
   });
 };
 
-// Atomic/idempotent stock restoration so duplicate retries never double-increment
-const restoreStockOnce = async (order) => {
-  if (!order.stock_deducted || order.stock_restored) {
-    return;
+const findOrderOrThrow = async (id, filterExtra = {}) => {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError("Invalid order ID.", 400);
   }
+  const order = await Order.findOne({ _id: id, ...filterExtra });
+  if (!order) throw new AppError("Order not found.", 404);
+  return order;
+};
 
+const findAuthorizedOrder = async (orderId, user, populateUser = false) => {
+  const order = await findOrderOrThrow(orderId);
+  if (populateUser) {
+    await order.populate("user_id", "full_name email phone");
+  }
+  const ownerId =
+    typeof order.user_id === "object" && order.user_id?._id
+      ? order.user_id._id.toString()
+      : order.user_id.toString();
+
+  if (ownerId !== user._id.toString() && user.role !== "ADMIN") {
+    throw new AppError("You do not have permission to access this order.", 403);
+  }
+  return order;
+};
+
+const restoreStockOnce = async (order) => {
+  if (!order.stock_deducted || order.stock_restored) return;
   const claimed = await Order.findOneAndUpdate(
     { _id: order._id, stock_deducted: true, stock_restored: false },
     { $set: { stock_restored: true } },
     { new: true }
   );
-
-  if (!claimed) {
-    return;
-  }
+  if (!claimed) return;
 
   await Promise.all(
     order.items.map((item) =>
-      Product.findByIdAndUpdate(item.product_id, {
-        $inc: { stock: item.quantity },
-      })
+      Product.findByIdAndUpdate(item.product_id, { $inc: { stock: item.quantity } })
     )
   );
-
   order.stock_restored = true;
 };
 
-// Idempotently release a consumed coupon when an order is cancelled
 const releaseCouponUsageOnce = async (order) => {
   if (!order?.coupon_id) return false;
-
-  const deletedUsage = await CouponUsage.findOneAndDelete({
+  const deleted = await CouponUsage.findOneAndDelete({
     order_id: order._id,
     coupon_id: order.coupon_id,
   });
-
-  if (!deletedUsage) return false;
+  if (!deleted) return false;
 
   await Coupon.findOneAndUpdate(
     { _id: order.coupon_id, used_count: { $gt: 0 } },
     { $inc: { used_count: -1 } }
   );
-
   return true;
 };
 
-// Atomic/idempotent wallet refund credit for paid orders (returns & cancellations)
 const creditOrderRefundToWalletOnce = async (order, actorId = null) => {
   const paymentStatus = String(order?.payment_status || "").toUpperCase();
   if (!["PAID", "REFUND_PENDING"].includes(paymentStatus)) {
-    return { credited: false, amountPaise: 0 };
+    return { credited: false, amountPaise: 0, walletBalancePaise: null };
   }
 
   const refundRupees = Number(
-    order?.pricing?.total_amount ?? order?.total_amount ?? 0
+    order?.pricing?.total_amount ??
+      order?.total_amount ??
+      (Number(order?.total_amount_paise || 0) / 100) ??
+      0
   );
   const refundPaise = Math.max(0, Math.round(refundRupees * 100));
   if (refundPaise <= 0) {
-    return { credited: false, amountPaise: 0 };
+    return { credited: false, amountPaise: 0, walletBalancePaise: null };
   }
 
   const claimed = await Order.findOneAndUpdate(
@@ -156,9 +173,8 @@ const creditOrderRefundToWalletOnce = async (order, actorId = null) => {
     },
     { new: true }
   );
-
   if (!claimed) {
-    return { credited: false, amountPaise: 0 };
+    return { credited: false, amountPaise: 0, walletBalancePaise: null };
   }
 
   const ownerId =
@@ -166,9 +182,22 @@ const creditOrderRefundToWalletOnce = async (order, actorId = null) => {
       ? order.user_id._id
       : order.user_id;
 
-  await User.findByIdAndUpdate(ownerId, {
-    $inc: { wallet_balance_paise: refundPaise },
-  });
+  const updatedUser = await User.findByIdAndUpdate(
+    ownerId,
+    { $inc: { wallet_balance_paise: refundPaise } },
+    { new: true }
+  );
+
+  if (!updatedUser) {
+    await Order.findByIdAndUpdate(order._id, {
+      $set: {
+        wallet_refunded: false,
+        wallet_refunded_paise: 0,
+        wallet_refunded_at: null,
+      },
+    });
+    throw new AppError("Customer account not found for wallet refund.", 404);
+  }
 
   order.wallet_refunded = true;
   order.wallet_refunded_paise = refundPaise;
@@ -181,96 +210,59 @@ const creditOrderRefundToWalletOnce = async (order, actorId = null) => {
     actorId
   );
 
-  return { credited: true, amountPaise: refundPaise };
-};
-
-const findAuthorizedOrder = async (orderId, user, populateUser = false) => {
-  if (!mongoose.Types.ObjectId.isValid(orderId)) {
-    throw new AppError("Invalid order ID.", 400);
-  }
-
-  const query = Order.findById(orderId);
-  if (populateUser) {
-    query.populate("user_id", "full_name email phone");
-  }
-
-  const order = await query;
-  if (!order) {
-    throw new AppError("Order not found.", 404);
-  }
-
-  const ownerId =
-    typeof order.user_id === "object" && order.user_id?._id
-      ? order.user_id._id.toString()
-      : order.user_id.toString();
-
-  const isOwner = ownerId === user._id.toString();
-  if (!isOwner && user.role !== "ADMIN") {
-    throw new AppError("You do not have permission to access this order.", 403);
-  }
-
-  return order;
+  return {
+    credited: true,
+    amountPaise: refundPaise,
+    walletBalancePaise: updatedUser.wallet_balance_paise ?? null,
+  };
 };
 
 const evaluateCouponForOrder = async ({ couponCode, subtotal, userId }) => {
-  const normalizedCode = String(couponCode || "").trim().toUpperCase();
-  if (!normalizedCode) {
-    return { coupon: null, discountPaise: 0 };
-  }
+  const code = String(couponCode || "").trim().toUpperCase();
+  const subtotalPaise = Math.round(Number(subtotal || 0) * 100);
+  if (!code || subtotalPaise <= 0) return { coupon: null, discountPaise: 0 };
 
-  const eligibleSubtotalPaise = Math.round(Number(subtotal || 0) * 100);
-  if (eligibleSubtotalPaise <= 0) {
-    return { coupon: null, discountPaise: 0 };
-  }
-
-  const coupon = await Coupon.findOne({ code: normalizedCode });
+  const coupon = await Coupon.findOne({ code });
   if (!coupon || !coupon.is_active) {
     throw new AppError("Invalid or inactive coupon code.", 400);
   }
-
   if (new Date() > new Date(coupon.expires_at)) {
     throw new AppError("This coupon has expired.", 400);
   }
-
   if (
-    coupon.usage_limit_total !== null &&
-    coupon.usage_limit_total !== undefined &&
+    coupon.usage_limit_total != null &&
     coupon.used_count >= coupon.usage_limit_total
   ) {
     throw new AppError("This coupon has reached its total usage limit.", 400);
   }
-
-  if (eligibleSubtotalPaise < coupon.min_order_paise) {
-    const minRupees = (coupon.min_order_paise / 100).toFixed(0);
+  if (subtotalPaise < coupon.min_order_paise) {
     throw new AppError(
-      `Minimum order amount of ₹${minRupees} is required for this coupon.`,
+      `Minimum order amount of ₹${(coupon.min_order_paise / 100).toFixed(0)} is required for this coupon.`,
       400
     );
   }
 
-  const userUsageCount = await CouponUsage.countDocuments({
+  const userUses = await CouponUsage.countDocuments({
     coupon_id: coupon._id,
     user_id: userId,
   });
-
-  if (userUsageCount >= coupon.usage_limit_per_user) {
+  if (userUses >= coupon.usage_limit_per_user) {
     throw new AppError(
       "You have already reached the usage limit for this coupon.",
       400
     );
   }
 
-  const discountPaise = calculateCouponDiscountPaise(
+  return {
     coupon,
-    eligibleSubtotalPaise
-  );
-
-  return { coupon, discountPaise };
+    discountPaise: calculateCouponDiscountPaise(coupon, subtotalPaise),
+  };
 };
 
 // POST /api/orders/checkout
 export const placeOrder = async (req, res, next) => {
   const deductedItems = [];
+  let walletDeductedPaise = 0;
 
   try {
     const {
@@ -280,32 +272,24 @@ export const placeOrder = async (req, res, next) => {
       coupon_code = "",
     } = req.body;
 
-    if (!ALLOWED_PAYMENT_METHODS.includes(payment_method)) {
-      throw new AppError("Invalid payment method. Use COD or ONLINE.", 400);
-    }
+    const normalizedMethod = String(payment_method || "COD").toUpperCase();
 
-    if (payment_method === "ONLINE") {
+    if (!ALLOWED_PAYMENT_METHODS.includes(normalizedMethod)) {
+      throw new AppError("Invalid payment method. Use COD, ONLINE, or WALLET.", 400);
+    }
+    if (normalizedMethod === "ONLINE") {
       throw new AppError(
         "Use Razorpay order creation and verification endpoints for ONLINE payments.",
         400
       );
     }
 
-    let address = null;
-    if (address_id) {
-      if (!mongoose.Types.ObjectId.isValid(address_id)) {
-        throw new AppError("Invalid address ID.", 400);
-      }
-      address = await Address.findOne({
-        _id: address_id,
-        user_id: req.user._id,
-      });
-    } else {
-      address = await Address.findOne({
-        user_id: req.user._id,
-        is_default: true,
-      });
-    }
+    const address = address_id
+      ? await Address.findOne({
+          _id: mongoose.Types.ObjectId.isValid(address_id) ? address_id : null,
+          user_id: req.user._id,
+        })
+      : await Address.findOne({ user_id: req.user._id, is_default: true });
 
     if (!address) {
       throw new AppError(
@@ -317,7 +301,6 @@ export const placeOrder = async (req, res, next) => {
     const cart = await Cart.findOne({ user_id: req.user._id }).populate(
       "items.product_id"
     );
-
     if (!cart || cart.items.length === 0) {
       throw new AppError("Your cart is empty.", 400);
     }
@@ -327,7 +310,6 @@ export const placeOrder = async (req, res, next) => {
 
     for (const item of cart.items) {
       const product = item.product_id;
-
       if (!isProductPurchasable(product)) {
         throw new AppError(
           "One or more items in your cart are unavailable or have been removed.",
@@ -335,36 +317,31 @@ export const placeOrder = async (req, res, next) => {
         );
       }
 
-      const itemShoeSize = normalizeShoeSize(item.shoe_size);
-      if (isShoeProductDoc(product) && !itemShoeSize) {
+      const shoeSize = normalizeShoeSize(item.shoe_size);
+      if (isShoeProductDoc(product) && !shoeSize) {
         throw new AppError(
           `Please select a shoe size for "${product.name}" before checking out.`,
           400
         );
       }
-
       if (item.quantity < 1 || item.quantity > MAX_QTY_PER_ITEM) {
         throw new AppError(
           `Invalid quantity for "${product.name}". Maximum ${MAX_QTY_PER_ITEM} allowed per item.`,
           400
         );
       }
-
-      const liveStock = Number(product.stock || 0);
-      if (liveStock < item.quantity) {
+      if (Number(product.stock || 0) < item.quantity) {
         throw new AppError(
-          `Insufficient stock for "${product.name}". Only ${liveStock} left.`,
+          `Insufficient stock for "${product.name}". Only ${product.stock || 0} left.`,
           400
         );
       }
 
       const basePrice = Number(product.price || 0);
-      const hasDiscount =
-        product.discount_price !== null &&
-        product.discount_price !== undefined &&
-        Number(product.discount_price) < basePrice;
-      const unitPrice = hasDiscount ? Number(product.discount_price) : basePrice;
-
+      const unitPrice =
+        product.discount_price != null && Number(product.discount_price) < basePrice
+          ? Number(product.discount_price)
+          : basePrice;
       const lineTotal = unitPrice * item.quantity;
       subtotal += lineTotal;
 
@@ -375,7 +352,7 @@ export const placeOrder = async (req, res, next) => {
         image: product.images?.[0] || "",
         unit_price: unitPrice,
         quantity: item.quantity,
-        shoe_size: itemShoeSize,
+        shoe_size: shoeSize,
         string_tension_lbs: item.string_tension_lbs || null,
         line_total: lineTotal,
       });
@@ -387,6 +364,31 @@ export const placeOrder = async (req, res, next) => {
         subtotal,
         userId: req.user._id,
       });
+
+    const couponDiscountRupees = couponDiscountPaise / 100;
+    const discountedSubtotal = Math.max(0, subtotal - couponDiscountRupees);
+    const shippingFee = discountedSubtotal >= 1500 ? 0 : 99;
+    const totalAmount = discountedSubtotal + shippingFee;
+    const totalPaise = Math.max(0, Math.round(totalAmount * 100));
+
+    // If WALLET, atomically deduct balance before deducting stock
+    if (normalizedMethod === "WALLET") {
+      if (totalPaise <= 0) {
+        throw new AppError("Invalid order total for wallet payment.", 400);
+      }
+      const walletUpdated = await User.findOneAndUpdate(
+        { _id: req.user._id, wallet_balance_paise: { $gte: totalPaise } },
+        { $inc: { wallet_balance_paise: -totalPaise } },
+        { new: true }
+      );
+      if (!walletUpdated) {
+        throw new AppError(
+          "Insufficient Court Wallet balance for this order.",
+          400
+        );
+      }
+      walletDeductedPaise = totalPaise;
+    }
 
     for (const item of orderItems) {
       const updated = await Product.findOneAndUpdate(
@@ -400,24 +402,16 @@ export const placeOrder = async (req, res, next) => {
         { $inc: { stock: -item.quantity } },
         { new: true }
       );
-
       if (!updated) {
         throw new AppError(
-          `Stock or availability changed while processing "${item.name}". Please review your cart.`,
+          `Stock changed while processing "${item.name}". Please review your cart.`,
           409
         );
       }
-
-      deductedItems.push({
-        product_id: item.product_id,
-        quantity: item.quantity,
-      });
+      deductedItems.push({ product_id: item.product_id, quantity: item.quantity });
     }
 
-    const couponDiscountRupees = couponDiscountPaise / 100;
-    const discountedSubtotal = Math.max(0, subtotal - couponDiscountRupees);
-    const shippingFee = discountedSubtotal >= 1500 ? 0 : 99;
-    const totalAmount = discountedSubtotal + shippingFee;
+    const isWallet = normalizedMethod === "WALLET";
 
     let order = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -448,8 +442,8 @@ export const placeOrder = async (req, res, next) => {
             shipping_fee: shippingFee,
             total_amount: totalAmount,
           },
-          payment_method: "COD",
-          payment_status: "PENDING",
+          payment_method: isWallet ? "WALLET" : "COD",
+          payment_status: isWallet ? "PAID" : "PENDING",
           order_status: "CONFIRMED",
           stock_deducted: true,
           stock_restored: false,
@@ -458,16 +452,16 @@ export const placeOrder = async (req, res, next) => {
           status_history: [
             {
               status: "CONFIRMED",
-              note: "COD order placed and confirmed.",
+              note: isWallet
+                ? `Paid ₹${totalAmount.toFixed(2)} using Court Wallet.`
+                : "COD order placed and confirmed.",
               changed_by: req.user._id,
             },
           ],
         });
         break;
       } catch (err) {
-        if (err?.code === 11000 && attempt < 2) {
-          continue;
-        }
+        if (err?.code === 11000 && attempt < 2) continue;
         throw err;
       }
     }
@@ -480,30 +474,30 @@ export const placeOrder = async (req, res, next) => {
         discount_applied_paise: couponDiscountPaise,
         used_at: new Date(),
       });
-
-      await Coupon.findByIdAndUpdate(appliedCoupon._id, {
-        $inc: { used_count: 1 },
-      });
+      await Coupon.findByIdAndUpdate(appliedCoupon._id, { $inc: { used_count: 1 } });
     }
 
-    if (cart.applied_coupon_id) {
-      cart.applied_coupon_id = null;
-    }
+    cart.applied_coupon_id = null;
     cart.items = [];
     await cart.save();
 
     return res.status(201).json({
       success: true,
-      message: "Order placed successfully.",
+      message: isWallet
+        ? "Order placed and paid with Court Wallet."
+        : "Order placed successfully.",
       order,
     });
   } catch (err) {
+    if (walletDeductedPaise > 0) {
+      await User.findByIdAndUpdate(req.user._id, {
+        $inc: { wallet_balance_paise: walletDeductedPaise },
+      }).catch(() => {});
+    }
     if (deductedItems.length > 0) {
       await Promise.all(
         deductedItems.map((d) =>
-          Product.findByIdAndUpdate(d.product_id, {
-            $inc: { stock: d.quantity },
-          })
+          Product.findByIdAndUpdate(d.product_id, { $inc: { stock: d.quantity } })
         )
       );
     }
@@ -515,28 +509,27 @@ export const placeOrder = async (req, res, next) => {
 export const getMyOrders = async (req, res, next) => {
   try {
     const { search = "", status = "" } = req.query;
-    const filter = { user_id: req.user._id };
+    const andConditions = [
+      { user_id: req.user._id },
+      { $nor: [FAILED_ONLINE_FILTER] },
+    ];
 
-    if (status) {
-      filter.order_status = String(status).toUpperCase();
-    }
-
+    if (status) andConditions.push({ order_status: String(status).toUpperCase() });
     if (String(search).trim()) {
       const term = String(search).trim();
-      filter.$or = [
-        { order_number: { $regex: term, $options: "i" } },
-        { "items.name": { $regex: term, $options: "i" } },
-        { "items.brand": { $regex: term, $options: "i" } },
-      ];
+      andConditions.push({
+        $or: [
+          { order_number: { $regex: term, $options: "i" } },
+          { "items.name": { $regex: term, $options: "i" } },
+          { "items.brand": { $regex: term, $options: "i" } },
+        ],
+      });
     }
 
-    const orders = await Order.find(filter).sort({ created_at: -1 });
-
-    return res.status(200).json({
-      success: true,
-      count: orders.length,
-      orders,
+    const orders = await Order.find({ $and: andConditions }).sort({
+      created_at: -1,
     });
+    return res.status(200).json({ success: true, count: orders.length, orders });
   } catch (err) {
     next(err);
   }
@@ -546,10 +539,7 @@ export const getMyOrders = async (req, res, next) => {
 export const getOrderById = async (req, res, next) => {
   try {
     const order = await findAuthorizedOrder(req.params.id, req.user, true);
-    return res.status(200).json({
-      success: true,
-      order,
-    });
+    return res.status(200).json({ success: true, order });
   } catch (err) {
     next(err);
   }
@@ -559,31 +549,28 @@ export const getOrderById = async (req, res, next) => {
 export const downloadOrderInvoice = async (req, res, next) => {
   try {
     const order = await findAuthorizedOrder(req.params.id, req.user, true);
-    if (res.headersSent) return;
-    streamOrderInvoicePdf(order, res);
-  } catch (err) {
-    if (!res.headersSent) {
-      next(err);
+    if (
+      String(order.payment_method || "").toUpperCase() === "ONLINE" &&
+      String(order.payment_status || "").toUpperCase() === "FAILED"
+    ) {
+      throw new AppError(
+        "Invoice is not available for failed online payments.",
+        400
+      );
     }
+    if (!res.headersSent) streamOrderInvoicePdf(order, res);
+  } catch (err) {
+    if (!res.headersSent) next(err);
   }
 };
 
 // PATCH /api/orders/:id/cancel
 export const cancelOrder = async (req, res, next) => {
   try {
-    const { id } = req.params;
     const reason =
       String(req.body?.reason || "").trim().slice(0, 250) ||
       "Cancelled by customer";
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new AppError("Invalid order ID.", 400);
-    }
-
-    const order = await Order.findOne({ _id: id, user_id: req.user._id });
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
+    const order = await findOrderOrThrow(req.params.id, { user_id: req.user._id });
 
     if (order.order_status === "CANCELLED") {
       return res.status(200).json({
@@ -592,7 +579,6 @@ export const cancelOrder = async (req, res, next) => {
         order,
       });
     }
-
     if (!["PLACED", "CONFIRMED"].includes(order.order_status)) {
       throw new AppError(
         `Order cannot be cancelled once it is ${order.order_status}.`,
@@ -600,32 +586,39 @@ export const cancelOrder = async (req, res, next) => {
       );
     }
 
+    const createdAtMs = new Date(order.created_at || order.createdAt || 0).getTime();
+    if (createdAtMs > 0 && Date.now() - createdAtMs > CANCEL_WINDOW_MS) {
+      throw new AppError(
+        `Order cannot be cancelled after ${CANCEL_WINDOW_DAYS} days of placing the order.`,
+        400
+      );
+    }
+
+    const isRefundPending =
+      String(order.payment_status || "").toUpperCase() === "PAID";
+
     order.order_status = "CANCELLED";
     order.cancelled_reason = reason;
+    if (isRefundPending) order.payment_status = "REFUND_PENDING";
 
     appendHistory(
       order,
       "CANCELLED",
-      `Cancelled by customer (${reason})`,
+      isRefundPending
+        ? `Cancelled by customer (${reason}). Refund pending admin approval.`
+        : `Cancelled by customer (${reason})`,
       req.user._id
     );
 
     await restoreStockOnce(order);
-    const couponReleased = await releaseCouponUsageOnce(order);
-    const refundResult = await creditOrderRefundToWalletOnce(
-      order,
-      req.user._id
-    );
-
+    await releaseCouponUsageOnce(order);
     await order.save();
-
-    const parts = ["Order cancelled", "stock restored"];
-    if (couponReleased) parts.push("coupon usage released");
-    if (refundResult.credited) parts.push("refund credited to wallet");
 
     return res.status(200).json({
       success: true,
-      message: `${parts.join(", ")}.`,
+      message: isRefundPending
+        ? "Order cancelled. Once admin approves, the refund will be credited to your Court Wallet."
+        : "Order cancelled successfully.",
       order,
     });
   } catch (err) {
@@ -636,28 +629,14 @@ export const cancelOrder = async (req, res, next) => {
 // PATCH /api/orders/:id/return
 export const requestOrderReturn = async (req, res, next) => {
   try {
-    const { id } = req.params;
     const reason = String(req.body?.reason || "").trim();
+    if (!reason) throw new AppError("Return/replacement reason is mandatory.", 400);
+
     const type =
       String(req.body?.type || "RETURN").toUpperCase() === "REPLACEMENT"
         ? "REPLACEMENT"
         : "RETURN";
-    const preferred_shoe_size = req.body?.preferred_shoe_size
-      ? String(req.body.preferred_shoe_size).trim()
-      : null;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new AppError("Invalid order ID.", 400);
-    }
-
-    if (!reason) {
-      throw new AppError("Return/replacement reason is mandatory.", 400);
-    }
-
-    const order = await Order.findOne({ _id: id, user_id: req.user._id });
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
+    const order = await findOrderOrThrow(req.params.id, { user_id: req.user._id });
 
     if (order.order_status !== "DELIVERED") {
       throw new AppError(
@@ -665,7 +644,6 @@ export const requestOrderReturn = async (req, res, next) => {
         400
       );
     }
-
     if (order.return_request?.status && order.return_request.status !== "NONE") {
       throw new AppError(
         `A request is already ${order.return_request.status} for this order.`,
@@ -677,18 +655,19 @@ export const requestOrderReturn = async (req, res, next) => {
       status: "REQUESTED",
       type,
       reason,
-      preferred_shoe_size,
+      preferred_shoe_size: req.body?.preferred_shoe_size
+        ? String(req.body.preferred_shoe_size).trim()
+        : null,
       requested_at: new Date(),
       resolved_at: null,
     };
 
     appendHistory(
       order,
-      type === "REPLACEMENT" ? "REPLACEMENT_REQUESTED" : "RETURN_REQUESTED",
+      `${type}_REQUESTED`,
       `Customer requested ${type.toLowerCase()}: ${reason}`,
       req.user._id
     );
-
     await order.save();
 
     return res.status(200).json({
@@ -715,15 +694,11 @@ export const getAllOrders = async (req, res, next) => {
     } = req.query;
 
     const filter = {};
-
-    if (status) {
-      filter.order_status = String(status).toUpperCase();
-    }
-
+    if (status) filter.order_status = String(status).toUpperCase();
     if (payment_status) {
       filter.payment_status = String(payment_status).toUpperCase();
     } else if (String(include_failed).toLowerCase() !== "true") {
-      filter.$nor = [{ payment_method: "ONLINE", payment_status: "FAILED" }];
+      filter.$nor = [FAILED_ONLINE_FILTER];
     }
 
     if (String(search).trim()) {
@@ -750,17 +725,15 @@ export const getAllOrders = async (req, res, next) => {
       "-total_amount": { "pricing.total_amount": -1 },
       total_amount: { "pricing.total_amount": 1 },
     };
-    const sortSpec = sortMap[String(sort)] || { created_at: -1 };
 
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
-    const skip = (pageNum - 1) * limitNum;
 
     const [orders, total] = await Promise.all([
       Order.find(filter)
         .populate("user_id", "full_name email phone")
-        .sort(sortSpec)
-        .skip(skip)
+        .sort(sortMap[String(sort)] || { created_at: -1 })
+        .skip((pageNum - 1) * limitNum)
         .limit(limitNum),
       Order.countDocuments(filter),
     ]);
@@ -780,23 +753,11 @@ export const getAllOrders = async (req, res, next) => {
 // PATCH /api/orders/:id/status (Admin)
 export const updateOrderStatus = async (req, res, next) => {
   try {
-    const { id } = req.params;
     const { order_status, payment_status, note = "" } = req.body || {};
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new AppError("Invalid order ID.", 400);
-    }
-
-    const order = await Order.findById(id);
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
+    const order = await findOrderOrThrow(req.params.id);
 
     if (["CANCELLED", "RETURNED"].includes(order.order_status)) {
-      throw new AppError(
-        `${order.order_status} orders cannot be updated.`,
-        400
-      );
+      throw new AppError(`${order.order_status} orders cannot be updated.`, 400);
     }
 
     if (order_status) {
@@ -804,20 +765,29 @@ export const updateOrderStatus = async (req, res, next) => {
       if (!ALLOWED_ORDER_STATUSES.includes(nextStatus)) {
         throw new AppError("Invalid order status.", 400);
       }
-
       if (nextStatus !== order.order_status) {
-        const permitted = ALLOWED_TRANSITIONS[order.order_status] || [];
-        if (!permitted.includes(nextStatus)) {
+        if (!(ALLOWED_TRANSITIONS[order.order_status] || []).includes(nextStatus)) {
           throw new AppError(
             `Invalid status transition from ${order.order_status} to ${nextStatus}.`,
             400
           );
         }
 
+        if (nextStatus === "SHIPPED" && !order.tracking?.tracking_number) {
+          const carrier = order.tracking?.carrier || "Delhivery";
+          order.tracking = {
+            carrier,
+            tracking_number: generateTrackingNumber(carrier),
+            updated_at: new Date(),
+          };
+        }
+
         if (nextStatus === "CANCELLED") {
           await restoreStockOnce(order);
           await releaseCouponUsageOnce(order);
-          await creditOrderRefundToWalletOnce(order, req.user._id);
+          if (String(order.payment_status || "").toUpperCase() === "PAID") {
+            order.payment_status = "REFUND_PENDING";
+          }
         }
 
         if (nextStatus === "RETURNED") {
@@ -833,6 +803,14 @@ export const updateOrderStatus = async (req, res, next) => {
           };
           await restoreStockOnce(order);
           if (order.return_request?.type !== "REPLACEMENT") {
+            if (
+              ["ONLINE", "WALLET"].includes(
+                String(order.payment_method || "").toUpperCase()
+              ) &&
+              String(order.payment_status || "").toUpperCase() === "PAID"
+            ) {
+              order.payment_status = "REFUND_PENDING";
+            }
             await creditOrderRefundToWalletOnce(order, req.user._id);
           }
         }
@@ -840,9 +818,7 @@ export const updateOrderStatus = async (req, res, next) => {
         order.order_status = nextStatus;
         if (nextStatus === "DELIVERED") {
           order.delivered_at = new Date();
-          if (order.payment_method === "COD") {
-            order.payment_status = "PAID";
-          }
+          if (order.payment_method === "COD") order.payment_status = "PAID";
         }
 
         appendHistory(
@@ -865,12 +841,7 @@ export const updateOrderStatus = async (req, res, next) => {
     }
 
     await order.save();
-
-    return res.status(200).json({
-      success: true,
-      message: "Order updated successfully.",
-      order,
-    });
+    return res.status(200).json({ success: true, message: "Order updated.", order });
   } catch (err) {
     next(err);
   }
@@ -879,38 +850,21 @@ export const updateOrderStatus = async (req, res, next) => {
 // PATCH /api/orders/:id/tracking (Admin)
 export const updateOrderTracking = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new AppError("Invalid order ID.", 400);
-    }
-
-    const carrier = String(req.body?.carrier || "").trim();
-    const trackingNumber = String(req.body?.tracking_number || "")
+    const carrier = String(req.body?.carrier || "Delhivery").trim();
+    const trackingNumber = String(
+      req.body?.tracking_number || generateTrackingNumber(carrier)
+    )
       .trim()
       .toUpperCase();
 
-    if (!trackingNumber) {
-      throw new AppError("Tracking number is required.", 400);
-    }
-
-    const order = await Order.findById(id);
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
-
-    order.tracking = {
-      carrier,
-      tracking_number: trackingNumber,
-      updated_at: new Date(),
-    };
-
+    const order = await findOrderOrThrow(req.params.id);
+    order.tracking = { carrier, tracking_number: trackingNumber, updated_at: new Date() };
     appendHistory(
       order,
       order.order_status,
       `Tracking updated: ${carrier ? `${carrier} · ` : ""}${trackingNumber}`,
       req.user._id
     );
-
     await order.save();
 
     return res.status(200).json({
@@ -926,15 +880,7 @@ export const updateOrderTracking = async (req, res, next) => {
 // PATCH /api/orders/:id/refund-wallet (Admin)
 export const refundOrderToWallet = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new AppError("Invalid order ID.", 400);
-    }
-
-    const order = await Order.findById(id);
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
+    const order = await findOrderOrThrow(req.params.id);
 
     if (!["CANCELLED", "RETURNED"].includes(order.order_status)) {
       throw new AppError(
@@ -942,8 +888,10 @@ export const refundOrderToWallet = async (req, res, next) => {
         400
       );
     }
-
-    if (order.order_status === "RETURNED" && order.return_request?.type === "REPLACEMENT") {
+    if (
+      order.order_status === "RETURNED" &&
+      order.return_request?.type === "REPLACEMENT"
+    ) {
       throw new AppError(
         "Replacement orders are not eligible for wallet refund.",
         400
@@ -958,6 +906,7 @@ export const refundOrderToWallet = async (req, res, next) => {
       message: result.credited
         ? "Refund credited to customer Court Wallet."
         : "Wallet refund already processed or not applicable.",
+      wallet_balance_paise: result.walletBalancePaise,
       order,
     });
   } catch (err) {
@@ -968,66 +917,66 @@ export const refundOrderToWallet = async (req, res, next) => {
 // PATCH /api/orders/:id/return-review (Admin)
 export const reviewReturnRequest = async (req, res, next) => {
   try {
-    const { id } = req.params;
     const action = String(req.body?.action || "").toUpperCase();
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new AppError("Invalid order ID.", 400);
-    }
-
     if (!["APPROVE", "REJECT", "COMPLETE"].includes(action)) {
-      throw new AppError(
-        "Action must be APPROVE, REJECT, or COMPLETE.",
-        400
-      );
+      throw new AppError("Action must be APPROVE, REJECT, or COMPLETE.", 400);
     }
 
-    const order = await Order.findById(id);
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
-
-    const currentReturnStatus = order.return_request?.status || "NONE";
+    const order = await findOrderOrThrow(req.params.id);
+    const currentStatus = order.return_request?.status || "NONE";
     const reqType = String(order.return_request?.type || "RETURN").toUpperCase();
+    const now = new Date();
 
-    if (action === "APPROVE") {
-      if (currentReturnStatus !== "REQUESTED") {
-        throw new AppError("No pending return request to approve.", 400);
-      }
-      order.return_request.status = "APPROVED";
-      order.return_request.resolved_at = new Date();
-      appendHistory(
-        order,
-        reqType === "REPLACEMENT" ? "REPLACEMENT_APPROVED" : "RETURN_APPROVED",
-        `${reqType} request approved. Awaiting returned item receipt.`,
-        req.user._id
-      );
-    } else if (action === "REJECT") {
-      if (currentReturnStatus !== "REQUESTED") {
+    if (action === "REJECT") {
+      if (currentStatus !== "REQUESTED") {
         throw new AppError("No pending return request to reject.", 400);
       }
       order.return_request.status = "REJECTED";
-      order.return_request.resolved_at = new Date();
+      order.return_request.resolved_at = now;
       appendHistory(
         order,
-        reqType === "REPLACEMENT" ? "REPLACEMENT_REJECTED" : "RETURN_REJECTED",
+        `${reqType}_REJECTED`,
         `${reqType} request rejected.`,
         req.user._id
       );
-    } else if (action === "COMPLETE") {
-      if (!["APPROVED", "REQUESTED"].includes(currentReturnStatus)) {
+    } else if (action === "APPROVE") {
+      if (currentStatus !== "REQUESTED") {
+        throw new AppError("No pending return request to approve.", 400);
+      }
+      order.return_request.status = "APPROVED";
+      order.return_request.resolved_at = now;
+      appendHistory(
+        order,
+        `${reqType}_APPROVED`,
+        `${reqType} request approved. Awaiting pickup/completion.`,
+        req.user._id
+      );
+    } else {
+      if (!["APPROVED", "REQUESTED"].includes(currentStatus)) {
         throw new AppError(
-          "Return must be approved before marking as returned.",
+          "Return must be approved before marking as completed.",
           400
         );
       }
+
       order.return_request.status = "COMPLETED";
-      order.return_request.resolved_at = new Date();
+      order.return_request.resolved_at = now;
       order.order_status = "RETURNED";
+
+      if (
+        ["ONLINE", "WALLET"].includes(
+          String(order.payment_method || "").toUpperCase()
+        ) &&
+        String(order.payment_status || "").toUpperCase() === "PAID"
+      ) {
+        order.payment_status = "REFUND_PENDING";
+      }
+
       await restoreStockOnce(order);
 
+      let refundResult = { credited: false, walletBalancePaise: null };
       if (reqType !== "REPLACEMENT") {
-        await creditOrderRefundToWalletOnce(order, req.user._id);
+        refundResult = await creditOrderRefundToWalletOnce(order, req.user._id);
       }
 
       appendHistory(
@@ -1035,13 +984,27 @@ export const reviewReturnRequest = async (req, res, next) => {
         "RETURNED",
         reqType === "REPLACEMENT"
           ? "Replacement completed and original item received."
-          : "Returned item received, marked as RETURNED, stock restored, and wallet refunded.",
+          : refundResult.credited
+          ? "Return completed, stock restored, and refund credited to wallet."
+          : "Return completed and stock restored.",
         req.user._id
       );
+
+      await order.save();
+      return res.status(200).json({
+        success: true,
+        message:
+          reqType === "REPLACEMENT"
+            ? "Replacement completed."
+            : refundResult.credited
+            ? "Return completed and refund credited to customer Court Wallet."
+            : "Return completed.",
+        wallet_balance_paise: refundResult.walletBalancePaise,
+        order,
+      });
     }
 
     await order.save();
-
     return res.status(200).json({
       success: true,
       message: `${reqType} ${order.return_request.status.toLowerCase()}.`,

@@ -94,7 +94,7 @@ const orderSchema = new mongoose.Schema(
     },
     payment_method: {
       type: String,
-      enum: ["COD", "ONLINE"],
+      enum: ["COD", "ONLINE", "WALLET"],
       default: "COD",
     },
     payment_status: {
@@ -131,6 +131,28 @@ const orderSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    wallet_applied_paise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    wallet_deducted: {
+      type: Boolean,
+      default: false,
+    },
+    wallet_refunded: {
+      type: Boolean,
+      default: false,
+    },
+    wallet_refunded_paise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    wallet_refunded_at: {
+      type: Date,
+      default: null,
+    },
     notes: {
       type: String,
       trim: true,
@@ -147,6 +169,11 @@ const orderSchema = new mongoose.Schema(
         type: String,
         enum: ["NONE", "REQUESTED", "APPROVED", "REJECTED", "COMPLETED"],
         default: "NONE",
+      },
+      type: {
+        type: String,
+        enum: ["RETURN", "REPLACEMENT"],
+        default: "RETURN",
       },
       reason: { type: String, trim: true, default: "" },
       requested_at: { type: Date, default: null },

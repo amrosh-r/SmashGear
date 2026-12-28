@@ -1,44 +1,25 @@
 import React, { useState } from "react";
 import { NavLink, Link, Outlet, useNavigate } from "react-router-dom";
-import { useAuth } from "../context/authContext";
+import { useAuth } from "../context/authContext.jsx";
 
 const ADMIN_NAV = [
+  { to: "/admin/dashboard", label: "Dashboard", icon: "dashboard" },
+  { to: "/admin/products", label: "Products", icon: "inventory_2" },
+  { to: "/admin/categories", label: "Categories", icon: "category" },
+  { to: "/admin/brands", label: "Brands", icon: "verified" },
+  { to: "/admin/orders", label: "Orders", icon: "local_shipping" },
   {
-    to: "/admin/users",
-    label: "Users",
-    icon: "group",
+    to: "/admin/returns-refunds",
+    label: "Returns & Refunds",
+    icon: "assignment_return",
   },
-  {
-    to: "/admin/categories",
-    label: "Categories",
-    icon: "category",
-  },
-  {
-    to: "/admin/brands",
-    label: "Brands",
-    icon: "verified",
-  },
-  {
-    to: "/admin/products",
-    label: "Products",
-    icon: "inventory_2",
-  },
-  {
-    to: "/admin/coupons",
-    label: "Coupons",
-    icon: "confirmation_number",
-  },
-  {
-    to: "/admin/orders",
-    label: "Orders",
-    icon: "local_shipping",
-  },
+  { to: "/admin/coupons", label: "Coupons", icon: "confirmation_number" },
+  { to: "/admin/users", label: "Customers", icon: "group" },
 ];
 
 const AdminLayout = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [hovered, setHovered] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleLogout = () => {
@@ -50,7 +31,7 @@ const AdminLayout = () => {
     <div className="flex flex-col h-full justify-between p-5">
       <div>
         <div className="flex items-center justify-between pb-6 mb-6 border-b border-card-border/70">
-          <Link to="/admin/users" className="flex items-center gap-3">
+          <Link to="/admin/dashboard" className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-full bg-obsidian border border-lime/50 flex items-center justify-center">
               <span className="material-symbols-outlined text-lime text-lg">
                 sports_tennis
@@ -81,17 +62,18 @@ const AdminLayout = () => {
           MANAGEMENT
         </div>
 
-        <nav className="space-y-1.5">
+        <nav className="space-y-1">
           {ADMIN_NAV.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
+              end
               onClick={() => setMobileOpen(false)}
               className={({ isActive }) =>
-                `flex items-center gap-3 px-3.5 py-3 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-all ${
+                `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-all ${
                   isActive
-                    ? "bg-lime text-on-lime shadow-[0_0_18px_rgba(149,225,22,0.35)]"
-                    : "text-neutral-300 hover:bg-surface-high hover:text-white"
+                    ? "bg-lime text-on-lime shadow-[0_0_18px_rgba(149,225,22,0.3)]"
+                    : "text-neutral-300 bg-transparent hover:bg-surface-high hover:text-white"
                 }`
               }
             >
@@ -146,27 +128,10 @@ const AdminLayout = () => {
         </button>
       </header>
 
-      {/* Desktop Hover Trigger Zone & Reveal Sidebar */}
-      <div
-        className="hidden lg:block"
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-      >
-        <div
-          aria-hidden="true"
-          className="fixed top-0 left-0 z-40 h-screen w-4 bg-transparent flex items-center"
-        >
-          <span className="w-1 h-14 rounded-r-full bg-lime/40 transition-opacity duration-200" />
-        </div>
-
-        <aside
-          className={`fixed top-0 left-0 z-50 w-64 h-screen bg-surface-card border-r border-card-border shadow-2xl transition-transform duration-200 ease-out ${
-            hovered ? "translate-x-0" : "-translate-x-full"
-          }`}
-        >
-          <SidebarContent />
-        </aside>
-      </div>
+      {/* Desktop Fixed Sidebar */}
+      <aside className="hidden lg:block w-64 shrink-0 bg-surface-card border-r border-card-border sticky top-0 h-screen overflow-y-auto">
+        <SidebarContent />
+      </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
@@ -175,7 +140,7 @@ const AdminLayout = () => {
           onClick={() => setMobileOpen(false)}
         >
           <aside
-            className="w-64 bg-surface-card border-r border-card-border h-full"
+            className="w-64 bg-surface-card border-r border-card-border h-full overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <SidebarContent />
@@ -184,9 +149,9 @@ const AdminLayout = () => {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0">
+      <main className="flex-1 min-w-0 p-5 sm:p-6 lg:p-8 overflow-x-hidden">
         <Outlet />
-      </div>
+      </main>
     </div>
   );
 };

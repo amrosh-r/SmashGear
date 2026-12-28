@@ -40,6 +40,8 @@ import BrandsAdmin from "./admin/brands.jsx";
 import ProductsAdmin from "./admin/products.jsx";
 import OrdersAdmin from "./admin/orders.jsx";
 import CouponsAdmin from "./admin/coupons.jsx";
+import DashboardAdmin from "./admin/dashboard.jsx";
+import ReturnsRefundsAdmin from "./admin/returns-refunds.jsx";
 
 const StorefrontLayout = () => (
   <div className="min-h-screen bg-obsidian text-white flex flex-col">
@@ -170,13 +172,15 @@ const AppRoutes = () => {
           </AdminRoute>
         }
       >
-        <Route index element={<Navigate to="/admin/users" replace />} />
+       <Route index element={<Navigate to="/admin/dashboard" replace />} />
         <Route path="users" element={<UsersAdmin />} />
         <Route path="categories" element={<CategoriesAdmin />} />
         <Route path="brands" element={<BrandsAdmin />} />
         <Route path="products" element={<ProductsAdmin />} />
         <Route path="orders" element={<OrdersAdmin />} />
         <Route path="coupons" element={<CouponsAdmin />} />
+        <Route path="dashboard" element={<DashboardAdmin />} />
+        <Route path="returns-refunds" element={<ReturnsRefundsAdmin />} />
       </Route>
 
       {/* Fallback */}

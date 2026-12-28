@@ -180,8 +180,8 @@ const Users = () => {
   const selectedState = selectedUser ? getUserState(selectedUser) : null;
 
   return (
-    <div className="p-5 sm:p-8 space-y-6">
-      <div className="p-6 sm:p-8 rounded-2xl bg-surface-card border border-card-border/90 shadow-2xl space-y-6">
+    <div className="space-y-6">
+      <div className="p-5 sm:p-6 rounded-2xl bg-surface-card border border-card-border/90 shadow-2xl space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-card-border/60">
           <div>
             <div className="flex items-center gap-2 mb-1.5">
@@ -287,7 +287,7 @@ const Users = () => {
           </div>
         )}
 
-        <div className="overflow-x-auto rounded-2xl border border-card-border/90 bg-obsidian/40">
+        <div className="w-full overflow-x-auto rounded-2xl border border-card-border/90 bg-obsidian/40">
           {loading ? (
             <div className="p-14 text-center text-neutral-400 font-mono text-xs tracking-wider">
               LOADING USER ROSTER...
@@ -300,13 +300,13 @@ const Users = () => {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-obsidian/90 border-b border-card-border text-[11px] font-mono uppercase tracking-wider text-neutral-400">
-                  <th className="py-3.5 px-4">Player</th>
-                  <th className="py-3.5 px-4">Email</th>
-                  <th className="py-3.5 px-4">Phone</th>
-                  <th className="py-3.5 px-4">Role</th>
-                  <th className="py-3.5 px-4">Status</th>
-                  <th className="py-3.5 px-4">Joined</th>
-                  <th className="py-3.5 px-4 text-right">Action</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Player</th>
+                  <th className="py-3 px-3">Email</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Phone</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Role</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Status</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Joined</th>
+                  <th className="py-3 px-3 text-right whitespace-nowrap">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-card-border/50 bg-surface-card/70">
@@ -327,54 +327,54 @@ const Users = () => {
                           : "hover:bg-surface-container/80"
                       }`}
                     >
-                      <td className="py-4 px-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-full bg-surface-high border border-lime/25 text-lime-bright font-bold text-xs flex items-center justify-center shrink-0">
+                      <td className="py-3.5 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-full bg-surface-high border border-lime/25 text-lime-bright font-bold text-xs flex items-center justify-center shrink-0">
                             {(u.full_name || "U").charAt(0).toUpperCase()}
                           </div>
-                          <span className="font-bold text-white">
+                          <span className="font-bold text-white text-xs sm:text-sm">
                             {u.full_name}
                           </span>
                         </div>
                       </td>
-                      <td className="py-4 px-4 text-neutral-300 text-xs lowercase">
+                      <td className="py-3.5 px-3 text-neutral-300 text-xs lowercase break-all max-w-[200px]">
                         {u.email ? u.email.toLowerCase() : "—"}
                       </td>
-                      <td className="py-4 px-4 text-neutral-300 font-mono text-xs">
+                      <td className="py-3.5 px-3 text-neutral-300 font-mono text-xs whitespace-nowrap">
                         {u.phone || "—"}
                       </td>
-                      <td className="py-4 px-4">
-                        <span className="px-2.5 py-1 rounded-full bg-surface-high border border-card-border/70 text-neutral-200 font-mono text-[10px] font-bold uppercase">
+                      <td className="py-3.5 px-3 whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded-full bg-surface-high border border-card-border/70 text-neutral-200 font-mono text-[10px] font-bold uppercase">
                           {u.role}
                         </span>
                       </td>
-                      <td className="py-4 px-4">
+                      <td className="py-3.5 px-3 whitespace-nowrap">
                         {state.isBlocked ? (
                           <span
                             title={u.blocked_reason || "Blocked"}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-950/80 border border-red-500/40 text-red-300 text-[11px] font-semibold"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-950/80 border border-red-500/40 text-red-300 text-[11px] font-semibold"
                           >
                             <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
                             Blocked
                           </span>
                         ) : state.isInactive ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-high border border-card-border text-neutral-300 text-[11px] font-semibold">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface-high border border-card-border text-neutral-300 text-[11px] font-semibold">
                             <span className="w-1.5 h-1.5 rounded-full bg-neutral-400" />
                             Inactive
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-lime/15 border border-lime/40 text-lime-bright text-[11px] font-semibold">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-lime/15 border border-lime/40 text-lime-bright text-[11px] font-semibold">
                             <span className="w-1.5 h-1.5 rounded-full bg-lime-bright" />
                             Active
                           </span>
                         )}
                       </td>
-                      <td className="py-4 px-4 text-neutral-400 font-mono text-xs">
+                      <td className="py-3.5 px-3 text-neutral-400 font-mono text-xs whitespace-nowrap">
                         {u.created_at
                           ? new Date(u.created_at).toLocaleDateString("en-IN")
                           : "—"}
                       </td>
-                      <td className="py-4 px-4 text-right">
+                      <td className="py-3.5 px-3 text-right whitespace-nowrap">
                         {u.role === "ADMIN" ? (
                           <span className="px-2.5 py-1 rounded-full bg-obsidian/70 border border-card-border/60 text-[11px] font-medium text-neutral-400">
                             Protected
@@ -384,7 +384,7 @@ const Users = () => {
                             type="button"
                             disabled={actionId === uid}
                             onClick={(e) => openBlockModal(e, u)}
-                            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                            className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
                               state.isBlocked
                                 ? "bg-lime hover:bg-lime-bright text-on-lime"
                                 : "bg-red-950/75 hover:bg-red-900 text-red-200 border border-red-500/40"

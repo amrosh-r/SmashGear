@@ -6,6 +6,7 @@ import Cart from "../models/Cart.js";
 import Address from "../models/Address.js";
 import Coupon from "../models/Coupon.js";
 import CouponUsage from "../models/CouponUsage.js";
+import User from "../models/User.js";
 import { calculateCouponDiscountPaise } from "./couponController.js";
 import { AppError } from "../utils/AppError.js";
 import {
@@ -145,6 +146,7 @@ export const createRazorpayOrder = async (req, res, next) => {
       pricing,
       notes,
       coupon_code = "",
+      use_wallet = false,
     } = req.body;
     const razorpay = getRazorpayClient();
 
@@ -213,6 +215,20 @@ export const createRazorpayOrder = async (req, res, next) => {
         total_amount: finalTotalAmount,
       };
 
+      const totalPaise = Math.round(finalTotalAmount * 100);
+      let walletAppliedPaise = 0;
+
+      if (Boolean(use_wallet) && totalPaise > 0) {
+        const userDoc = await User.findById(req.user._id).select(
+          "wallet_balance_paise"
+        );
+        const availablePaise = Math.max(
+          0,
+          Number(userDoc?.wallet_balance_paise || 0)
+        );
+        walletAppliedPaise = Math.min(availablePaise, totalPaise);
+      }
+
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           order = await Order.create({
@@ -229,12 +245,16 @@ export const createRazorpayOrder = async (req, res, next) => {
             order_status: "PLACED",
             stock_deducted: false,
             stock_restored: false,
+            wallet_applied_paise: walletAppliedPaise,
             razorpay: {},
             notes: String(notes || "").trim().slice(0, 300),
             status_history: [
               {
                 status: "PLACED",
-                note: "Order created; awaiting online payment.",
+                note:
+                  walletAppliedPaise > 0
+                    ? `Order created with ₹${(walletAppliedPaise / 100).toFixed(2)} Court Wallet split; awaiting Razorpay.`
+                    : "Order created; awaiting online payment.",
                 changed_by: req.user._id,
               },
             ],
@@ -249,9 +269,15 @@ export const createRazorpayOrder = async (req, res, next) => {
       }
     }
 
-    const amountInPaise = Math.round(Number(order.pricing.total_amount) * 100);
+    const totalOrderPaise = Math.round(Number(order.pricing.total_amount) * 100);
+    const walletApplied = Math.max(0, Number(order.wallet_applied_paise || 0));
+    const amountInPaise = Math.max(0, totalOrderPaise - walletApplied);
+
     if (!Number.isInteger(amountInPaise) || amountInPaise <= 0) {
-      throw new AppError("Invalid order total amount for Razorpay.", 400);
+      throw new AppError(
+        "Remaining amount is ₹0. Use WALLET payment method for full wallet checkout.",
+        400
+      );
     }
 
     const rzpOrder = await razorpay.orders.create({
@@ -261,6 +287,7 @@ export const createRazorpayOrder = async (req, res, next) => {
       notes: {
         orderId: String(order._id),
         userId: String(req.user._id),
+        walletAppliedPaise: String(walletApplied),
       },
     });
 
@@ -276,6 +303,7 @@ export const createRazorpayOrder = async (req, res, next) => {
         orderNumber: order.order_number,
         razorpayOrderId: rzpOrder.id,
         amount: rzpOrder.amount,
+        walletAppliedPaise: walletApplied,
         currency: rzpOrder.currency,
         keyId: process.env.RAZORPAY_KEY_ID,
       },
@@ -396,6 +424,28 @@ export const verifyRazorpayPayment = async (req, res, next) => {
         return;
       }
 
+      const walletApplied = Math.max(
+        0,
+        Number(order.wallet_applied_paise || 0)
+      );
+      if (walletApplied > 0 && !order.wallet_deducted) {
+        const walletUpdated = await User.findOneAndUpdate(
+          {
+            _id: order.user_id,
+            wallet_balance_paise: { $gte: walletApplied },
+          },
+          { $inc: { wallet_balance_paise: -walletApplied } },
+          { new: true, session }
+        );
+        if (!walletUpdated) {
+          throw new AppError(
+            "Insufficient Court Wallet balance for split payment.",
+            409
+          );
+        }
+        order.wallet_deducted = true;
+      }
+
       await deductStockForOrder(order, session);
 
       order.payment_status = "PAID";
@@ -407,7 +457,10 @@ export const verifyRazorpayPayment = async (req, res, next) => {
       order.razorpay.last_error = null;
       order.status_history.push({
         status: "CONFIRMED",
-        note: `Razorpay payment verified (${razorpay_payment_id}).`,
+        note:
+          walletApplied > 0
+            ? `Split paid: ₹${(walletApplied / 100).toFixed(2)} Wallet + Razorpay (${razorpay_payment_id}).`
+            : `Razorpay payment verified (${razorpay_payment_id}).`,
         changed_by: req.user._id,
       });
 

@@ -16,7 +16,7 @@ const Login = () => {
 
   const redirectByRole = (userObj) => {
     if (String(userObj?.role || "").toUpperCase() === "ADMIN") {
-      navigate("/admin/users", { replace: true });
+      navigate("/admin/dashboard", { replace: true });
     } else {
       navigate("/", { replace: true });
     }

@@ -75,6 +75,12 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+
+    wallet_balance_paise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
   },
   {
     timestamps: {
