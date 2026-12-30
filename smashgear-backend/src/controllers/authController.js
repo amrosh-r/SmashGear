@@ -17,6 +17,14 @@ const STRONG_PASSWORD_REGEX =
 const STRONG_PASSWORD_MSG =
   "Password must be at least 8 characters and include 1 uppercase letter, 1 lowercase letter, 1 number, and 1 special character (@$!%*?&#).";
 
+const isProduction = process.env.NODE_ENV === "production";
+
+const getCookieOptions = () => ({
+  httpOnly: true,
+  sameSite: isProduction ? "none" : "lax",
+  secure: isProduction,
+});
+
 const getGoogleClient = () => {
   if (!process.env.GOOGLE_CLIENT_ID) {
     throw new AppError(
@@ -37,9 +45,7 @@ const sendAuthResponse = (res, user, statusCode, message) => {
   const cookieName = process.env.COOKIE_NAME || "smashgear_token";
 
   res.cookie(cookieName, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    ...getCookieOptions(),
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 
@@ -312,11 +318,7 @@ export const googleLogin = async (req, res, next) => {
 export const logout = async (req, res, next) => {
   try {
     const cookieName = process.env.COOKIE_NAME || "smashgear_token";
-    res.clearCookie(cookieName, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-    });
+    res.clearCookie(cookieName, getCookieOptions());
 
     return res.status(200).json({
       success: true,
